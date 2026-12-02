@@ -160,23 +160,32 @@ public class PerspectiveCorrector {
         }
         // 阈值扫描序列：真实手机照片（JPEG 压缩 + 发灰纸张 + 阴影）里 marker
         // 灰度跨度很大——阈值 110 时 marker 碎裂、阈值过高时阴影粘连，因此
-        // 扫描 110~170 中段 + Otsu，每轮完整跑「候选提取 + 几何校验 + 目标位置验证」。
+        // 扫描 110~170 中段 + Otsu。准确率不靠"先到先得"：全部轮次的合格组合
+        // 统一收集评分，最终取总分最高的组合（目标验证强度 + 几何规整度）。
         int otsuT = otsu(hist, sw * sh);
         int[] thresholds = unique(new int[]{110, 120, 130, 140, 150, 160, 170, otsuT, otsuT - 25, otsuT + 25});
+        List<ScoredQuad> all = new ArrayList<>();
         for (int threshold : thresholds) {
             List<double[]> cand = collectCandidates(gray, threshold, sw, sh, step);
             if (cand.size() < 4) {
                 log.info("定位标记不足（{} 个, 阈值 {}）", cand.size(), threshold);
                 continue;
             }
-            double[][] quad = pickQuad(cand, img, pageW, pageH);
-            if (quad != null) {
-                return quad;
-            }
-            log.info("阈值 {} 下候选 {} 个但校验/目标验证不通过", threshold, cand.size());
+            all.addAll(pickQuad(cand, img, pageW, pageH));
         }
-        log.info("所有阈值轮次均未定位成功");
-        return null;
+        if (all.isEmpty()) {
+            log.info("所有阈值轮次均未定位成功");
+            return null;
+        }
+        all.sort((x, y) -> Double.compare(y.score(), x.score()));
+        ScoredQuad best = all.get(0);
+        log.info("定位成功(评分 {}, {} 组合择优): TL({},{}), TR({},{}), BL({},{}), BR({},{})",
+                String.format("%.2f", best.score()), all.size(),
+                (int) best.pts()[0][0], (int) best.pts()[0][1],
+                (int) best.pts()[1][0], (int) best.pts()[1][1],
+                (int) best.pts()[2][0], (int) best.pts()[2][1],
+                (int) best.pts()[3][0], (int) best.pts()[3][1]);
+        return best.pts();
     }
 
     /** 按阈值二值化后提取方块候选（连通域 BFS + 形状过滤），坐标为原图像素 */
@@ -242,12 +251,17 @@ public class PerspectiveCorrector {
         return cand;
     }
 
+    /** 通过全部校验的候选组合及其评分（评分越高越可能是真定位） */
+    private record ScoredQuad(double score, double[][] pts) {
+    }
+
     /**
-     * 每角取前 4 个候选，枚举组合，第一个通过「几何校验 + 目标位置验证」的即为定位结果。
-     * 目标位置验证是防倾斜的关键：选错组合（页码块等冒充定位点）时几何形状也能合法，
-     * 但按它求出的单应矩阵拉正后，模板四角位置不会再有黑方块——直接拒绝换下一组合。
+     * 每角取前 4 个候选，枚举全部组合，返回所有通过「几何校验 + 目标位置验证」的组合及其评分。
+     * 不取"第一个通过"而是全量收集——准确率靠最终择优保证：
+     * 真定位组合的目标验证暗比例显著高于干扰组合（真 marker 是实心黑方块）。
      */
-    private static double[][] pickQuad(List<double[]> cand, BufferedImage img, int pageW, int pageH) {
+    private static List<ScoredQuad> pickQuad(List<double[]> cand, BufferedImage img, int pageW, int pageH) {
+        List<ScoredQuad> out = new ArrayList<>();
         double[][] tgt = targetMarkerCenters(Map.of(), pageW, pageH);
         List<double[]> cTL = topBy(cand, p -> p[0] + p[1], true);
         List<double[]> cTR = topBy(cand, p -> p[0] - p[1], false);
@@ -266,37 +280,36 @@ public class PerspectiveCorrector {
                             continue;
                         }
                         double[][] srcPts = new double[][]{center(tl), center(tr), center(bl), center(br)};
-                        if (targetsMatch(img, srcPts, tgt)) {
-                            log.info("定位标记坐标(校验通过 {}): TL({},{}), TR({},{}), BL({},{}), BR({},{})",
-                                    comboName(a, b, c, d),
-                                    (int) tl[0], (int) tl[1], (int) tr[0], (int) tr[1],
-                                    (int) bl[0], (int) bl[1], (int) br[0], (int) br[1]);
-                            return srcPts;
+                        double ratio = targetMatchRatio(img, srcPts, tgt);
+                        if (ratio < 0) {
+                            continue; // 模板四角位置无对应黑方块：冒充组合，排除
                         }
-                        log.info("组合 {} 几何合法但模板四角位置无对应黑方块，排除", comboName(a, b, c, d));
+                        out.add(new ScoredQuad(ratio * 2.0 + regularness(tl, tr, bl, br), srcPts));
                     }
                 }
             }
         }
-        return null;
+        return out;
     }
 
     /**
-     * 目标位置验证：按 4 点解单应矩阵，检查拉正后模板 4 个 marker 中心邻域
-     * 在源图中是否确有黑方块（暗像素比例），全部满足才算真定位。
+     * 目标位置验证（返回平均暗比例，-1 表示不合格）：按 4 点解单应矩阵，
+     * 检查拉正后模板 4 个 marker 中心邻域在源图中是否确有黑方块。
+     * 真 marker 是实心印刷黑块，中心邻域暗比例通常 >70%；
+     * 冒充组合即使"碰巧四角有黑"也难有这种实心度，45% 门槛即可拦截。
      */
-    private static boolean targetsMatch(BufferedImage img, double[][] srcPts, double[][] tgt) {
+    private static double targetMatchRatio(BufferedImage img, double[][] srcPts, double[][] tgt) {
         double[] h = solveHomography(srcPts, tgt);
         if (h == null) {
-            return false;
+            return -1;
         }
         double[] inv = invert3x3(new double[][]{
                 {h[0], h[1], h[2]}, {h[3], h[4], h[5]}, {h[6], h[7], h[8]}});
         if (inv == null) {
-            return false;
+            return -1;
         }
-        // 对每个目标 marker 中心 ±12px 采 5×5 网格，逆映射回源图统计暗像素比例
         int sw = img.getWidth(), sh = img.getHeight();
+        double sum = 0;
         for (double[] t : tgt) {
             int dark = 0, total = 0;
             for (int dy = -12; dy <= 12; dy += 6) {
@@ -319,12 +332,33 @@ public class PerspectiveCorrector {
                     }
                 }
             }
-            // marker 是实心方块：中心邻域至少 1/4 暗像素（容忍光照/模糊）
-            if (total == 0 || dark * 4 < total) {
-                return false;
+            if (total == 0) {
+                return -1;
             }
+            double ratio = dark / (double) total;
+            if (ratio < 0.45) {
+                return -1;
+            }
+            sum += ratio;
         }
-        return true;
+        return sum / tgt.length;
+    }
+
+    /** 四边形规整度 0~1：内角越接近 90°、边长/尺寸越一致，越像同一模板的四角 */
+    private static double regularness(double[] tl, double[] tr, double[] bl, double[] br) {
+        double dev = (angleDev(tl, tr, bl) + angleDev(tr, br, tl)
+                + angleDev(br, bl, tr) + angleDev(bl, tl, br)) / 4.0;
+        double angScore = 1 - Math.min(1, dev / 50);
+        double top = dist(tl, tr), bottom = dist(bl, br);
+        double left = dist(tl, bl), right = dist(tr, br);
+        double eMin = Math.min(Math.min(top, bottom), Math.min(left, right));
+        double eMax = Math.max(Math.max(top, bottom), Math.max(left, right));
+        double edgeScore = eMin <= 0 ? 0 : 1 - Math.min(1, (eMax / eMin - 1) / 2.2);
+        double sTl = tl[2], sTr = tr[2], sBl = bl[2], sBr = br[2];
+        double sMin = Math.min(Math.min(sTl, sTr), Math.min(sBl, sBr));
+        double sMax = Math.max(Math.max(sTl, sTr), Math.max(sBl, sBr));
+        double sizeScore = sMin <= 0 ? 0 : 1 - Math.min(1, (sMax / sMin - 1) / 2.5);
+        return (angScore + edgeScore + sizeScore) / 3.0;
     }
 
     private static double[] center(double[] p) {
@@ -395,13 +429,18 @@ public class PerspectiveCorrector {
 
     /** 顶点 v 处的内角（p→v→q）是否在 40°~140° */
     private static boolean angleOk(double[] p, double[] v, double[] q) {
+        return angleDev(p, v, q) < 50;
+    }
+
+    /** 顶点 v 处内角与 90° 的偏差（度） */
+    private static double angleDev(double[] p, double[] v, double[] q) {
         double a1 = Math.atan2(p[1] - v[1], p[0] - v[0]);
         double a2 = Math.atan2(q[1] - v[1], q[0] - v[0]);
         double deg = Math.toDegrees(Math.abs(a1 - a2));
         if (deg > 180) {
             deg = 360 - deg;
         }
-        return deg > 40 && deg < 140;
+        return Math.abs(90 - deg);
     }
 
     /** Otsu 大津法自动阈值（类间方差最大） */
