@@ -123,7 +123,8 @@ public class GradingService {
 
         BufferedImage img;
         try {
-            img = ImageIO.read(new ByteArrayInputStream(imageBytes));
+            // 走 EXIF 修正读取：手机竖拍照片横向存储，不转正则四角方位全错、判分错位
+            img = ExifImageReader.read(imageBytes);
         } catch (Exception e) {
             throw new BizException("图片读取失败: " + e.getMessage());
         }

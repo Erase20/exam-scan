@@ -270,10 +270,23 @@ function captureFrame() {
   }, 'image/jpeg', 0.85)
 }
 
-function onFilePicked(e) {
+async function onFilePicked(e) {
   const file = e.target.files?.[0]
   e.target.value = ''
-  if (file) usePhoto(file)
+  if (!file) return
+  // 相册/系统相机的照片常带 EXIF 方向标记（竖拍横存储），后端不解析 EXIF——
+  // 先在前端转正再上传，避免四角定位因方向错误而倾斜
+  try {
+    const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' })
+    const c = document.createElement('canvas')
+    c.width = bmp.width
+    c.height = bmp.height
+    c.getContext('2d').drawImage(bmp, 0, 0)
+    const blob = await new Promise(res => c.toBlob(res, 'image/jpeg', 0.9))
+    usePhoto(blob ? new File([blob], file.name || `photo-${Date.now()}.jpg`, { type: 'image/jpeg' }) : file)
+  } catch (err) {
+    usePhoto(file) // createImageBitmap 不支持时退回原图
+  }
 }
 
 /** 按屏幕可用空间等比缩放预览区 */

@@ -1,6 +1,7 @@
 package com.examscan.modules.grading.controller;
 
 import com.examscan.common.R;
+import com.examscan.modules.grading.service.ExifImageReader;
 import com.examscan.modules.grading.service.PerspectiveCorrector;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -95,7 +96,8 @@ public class CameraController {
 
     private BufferedImage read(MultipartFile file) {
         try {
-            return ImageIO.read(file.getInputStream());
+            // 走 EXIF 修正读取：手机竖拍照片横向存储，不转正则四角方位全错
+            return ExifImageReader.read(file.getBytes());
         } catch (Exception e) {
             return null;
         }

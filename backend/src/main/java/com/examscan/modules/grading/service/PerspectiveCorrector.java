@@ -134,20 +134,36 @@ public class PerspectiveCorrector {
     }
 
     /**
-     * 在源图中找四个定位方块中心，顺序固定为：左上、右上、左下、右下
+     * 在源图中找四个定位方块中心，顺序固定为：左上、右上、左下、右下。
+     *
+     * 加强版（修复"定位不准/倾斜"）：
+     *  1. 阈值不再固定 110——按 Otsu 自适应计算（光照不均/纸张发灰时黑方块不再碎裂粘连）；
+     *  2. 每个角保留多个候选（卷面上其它黑色方块——页码块、题号块等——会冒充定位点），
+     *     按"靠近该角 + 尺寸一致"枚举组合并做几何校验（凸四边形、边长接近、内角合理），
+     *     选第一个通过校验的组合，避免单一极值候选被干扰块顶掉。
      */
     private static double[][] findMarkerCenters(BufferedImage img) {
         int w = img.getWidth(), h = img.getHeight();
         // 降采样加速（每 2 像素取 1）
         int step = Math.max(1, Math.min(w, h) / 1200);
         int sw = w / step, sh = h / step;
-        boolean[] dark = new boolean[sw * sh];
+        int[] gray = new int[sw * sh];
+        int[] hist = new int[256];
         for (int y = 0; y < sh; y++) {
             for (int x = 0; x < sw; x++) {
                 int rgb = img.getRGB(x * step, y * step);
                 int g = (((rgb >> 16) & 0xFF) * 299 + ((rgb >> 8) & 0xFF) * 587 + (rgb & 0xFF) * 114) / 1000;
-                dark[y * sw + x] = g < 110;
+                gray[y * sw + x] = g;
+                hist[g]++;
             }
+        }
+        int threshold = otsu(hist, sw * sh);
+        if (threshold < 70 || threshold > 150) {
+            threshold = 110; // 异常直方图（空图/特殊光照）回退固定阈值
+        }
+        boolean[] dark = new boolean[sw * sh];
+        for (int i = 0; i < dark.length; i++) {
+            dark[i] = gray[i] < threshold;
         }
 
         // 连通域标记（BFS）
@@ -190,7 +206,7 @@ public class PerspectiveCorrector {
         }
 
         double imgArea = (double) sw * sh;
-        List<double[]> cand = new ArrayList<>();
+        List<double[]> cand = new ArrayList<>(); // cx,cy,size(降采样px)
         for (int[] b : boxes) {
             double bw = b[2], bh = b[3];
             double area = bw * bh;
@@ -199,45 +215,145 @@ public class PerspectiveCorrector {
             // 实心方块：长宽比接近 1，填充率高，面积占比合理
             if (area / imgArea > 0.00008 && area / imgArea < 0.06
                     && ratio > 0.55 && ratio < 1.8 && fill > 0.72 && bw >= 10 && bh >= 10) {
-                cand.add(new double[]{(b[0] + bw / 2.0) * step, (b[1] + bh / 2.0) * step});
+                cand.add(new double[]{(b[0] + bw / 2.0) * step, (b[1] + bh / 2.0) * step, (bw + bh) / 2.0 * step});
             }
         }
         if (cand.size() < 4) {
-            log.info("定位标记不足（{} 个）", cand.size());
+            log.info("定位标记不足（{} 个, 阈值 {}）", cand.size(), threshold);
             return null;
         }
 
-        double[] tl = null, tr = null, bl = null, br = null;
-        double sMin = Double.MAX_VALUE, sMax = -Double.MAX_VALUE;
-        double dMin = Double.MAX_VALUE, dMax = -Double.MAX_VALUE;
-        for (double[] p : cand) {
-            double s = p[0] + p[1];
-            double d = p[0] - p[1];
-            if (s < sMin) {
-                sMin = s;
-                tl = p;
-            }
-            if (s > sMax) {
-                sMax = s;
-                br = p;
-            }
-            if (d > dMax) {
-                dMax = d;
-                tr = p;
-            }
-            if (d < dMin) {
-                dMin = d;
-                bl = p;
+        // 每个角按"越靠该角越优"排序，取前 3 个候选
+        List<double[]> cTL = topBy(cand, p -> p[0] + p[1], true);
+        List<double[]> cTR = topBy(cand, p -> p[0] - p[1], false);
+        List<double[]> cBL = topBy(cand, p -> p[0] - p[1], true);
+        List<double[]> cBR = topBy(cand, p -> p[0] + p[1], false);
+        int n = 3;
+        // 枚举组合（≤3^4=81），第一个通过几何校验的即为定位结果
+        for (int a = 0; a < n; a++) {
+            for (int b = 0; b < n; b++) {
+                for (int c = 0; c < n; c++) {
+                    for (int d = 0; d < n; d++) {
+                        if (a >= cTL.size() || b >= cTR.size() || c >= cBL.size() || d >= cBR.size()) {
+                            continue;
+                        }
+                        double[] tl = cTL.get(a), tr = cTR.get(b), bl = cBL.get(c), br = cBR.get(d);
+                        if (quadOk(tl, tr, bl, br)) {
+                            log.info("定位标记坐标(几何校验通过 {}): TL({},{}), TR({},{}), BL({},{}), BR({},{})",
+                                    comboName(a, b, c, d),
+                                    (int) tl[0], (int) tl[1], (int) tr[0], (int) tr[1],
+                                    (int) bl[0], (int) bl[1], (int) br[0], (int) br[1]);
+                            return new double[][]{
+                                    center(tl), center(tr), center(bl), center(br)};
+                        }
+                    }
+                }
             }
         }
-        if (tl == null || tr == null || bl == null || br == null
-                || (tl == br) || (tr == bl)) {
-            return null;
+        log.info("定位候选 {} 个但几何校验全部不通过", cand.size());
+        return null;
+    }
+
+    private static double[] center(double[] p) {
+        return new double[]{p[0] * 1.0, p[1] * 1.0};
+    }
+
+    private static String comboName(int a, int b, int c, int d) {
+        return "tl" + a + "/tr" + b + "/bl" + c + "/br" + d;
+    }
+
+    /** 按 scoreKey 排序取前 n（asc=true 升序），坐标保持原图降采样像素 */
+    private static List<double[]> topBy(List<double[]> cand, java.util.function.ToDoubleFunction<double[]> key, boolean asc) {
+        List<double[]> copy = new ArrayList<>(cand);
+        copy.sort((p, q) -> {
+            double d = key.applyAsDouble(p) - key.applyAsDouble(q);
+            return asc ? Double.compare(d, 0) : Double.compare(-d, 0);
+        });
+        return copy.size() > 3 ? copy.subList(0, 3) : copy;
+    }
+
+    /**
+     * 四点几何校验：定位方块尺寸接近、构成凸四边形、边长接近、内角接近 90°。
+     * 通过标准对正常透视拍摄足够宽松（卷面俯拍梯形变形也能通过），
+     * 但足以排除"页码块/题号块冒充定位点"或"阴影块混入"这类错位组合。
+     */
+    private static boolean quadOk(double[] tl, double[] tr, double[] bl, double[] br) {
+        // 1. 尺寸一致性（降采样 px）——真定位点来自同一模板，大小应当接近
+        double sTl = tl[2], sTr = tr[2], sBl = bl[2], sBr = br[2];
+        double sMin = Math.min(Math.min(sTl, sTr), Math.min(sBl, sBr));
+        double sMax = Math.max(Math.max(sTl, sTr), Math.max(sBl, sBr));
+        if (sMin <= 0 || sMax / sMin > 2.5) {
+            return false;
         }
-        log.info("定位标记坐标: TL({},{}), TR({},{}), BL({},{}), BR({},{})",
-                (int) tl[0], (int) tl[1], (int) tr[0], (int) tr[1],
-                (int) bl[0], (int) bl[1], (int) br[0], (int) br[1]);
-        return new double[][]{tl, tr, bl, br};
+        // 2. 凸四边形（TL→TR→BR→BL 叉积同号）
+        double c1 = cross(tl, tr, br), c2 = cross(tr, br, bl),
+                c3 = cross(br, bl, tl), c4 = cross(bl, tl, tr);
+        boolean allPos = c1 > 0 && c2 > 0 && c3 > 0 && c4 > 0;
+        boolean allNeg = c1 < 0 && c2 < 0 && c3 < 0 && c4 < 0;
+        if (!allPos && !allNeg) {
+            return false;
+        }
+        // 3. 边长接近（透视容忍 3.2 倍）
+        double top = dist(tl, tr), bottom = dist(bl, br);
+        double left = dist(tl, bl), right = dist(tr, br);
+        double eMin = Math.min(Math.min(top, bottom), Math.min(left, right));
+        double eMax = Math.max(Math.max(top, bottom), Math.max(left, right));
+        if (eMin <= 0 || eMax / eMin > 3.2) {
+            return false;
+        }
+        // 4. 内角在 50°~130°（正常拍摄的内角不会过分偏斜）
+        return angleOk(tl, tr, bl) && angleOk(tr, br, tl)
+                && angleOk(br, bl, tr) && angleOk(bl, tl, br);
+    }
+
+    private static double cross(double[] o, double[] p, double[] q) {
+        return (p[0] - o[0]) * (q[1] - o[1]) - (p[1] - o[1]) * (q[0] - o[0]);
+    }
+
+    private static double dist(double[] p, double[] q) {
+        return Math.hypot(p[0] - q[0], p[1] - q[1]);
+    }
+
+    /** 顶点 v 处的内角（p→v→q）是否在 50°~130° */
+    private static boolean angleOk(double[] p, double[] v, double[] q) {
+        double a1 = Math.atan2(p[1] - v[1], p[0] - v[0]);
+        double a2 = Math.atan2(q[1] - v[1], q[0] - v[0]);
+        double deg = Math.toDegrees(Math.abs(a1 - a2));
+        if (deg > 180) {
+            deg = 360 - deg;
+        }
+        return deg > 50 && deg < 130;
+    }
+
+    /** Otsu 大津法自动阈值（类间方差最大） */
+    private static int otsu(int[] hist, int total) {
+        double sum = 0;
+        for (int i = 0; i < 256; i++) {
+            sum += (double) i * hist[i];
+        }
+        double sumB = 0;
+        int wB = 0;
+        double maxVar = -1;
+        int best = 110;
+        for (int t = 0; t < 256; t++) {
+            wB += hist[t];
+            if (wB == 0) {
+                continue;
+            }
+            int wF = total - wB;
+            if (wF == 0) {
+                break;
+            }
+            sumB += (double) t * hist[t];
+            double mB = sumB / wB;
+            double mF = (sum - sumB) / wF;
+            double var = wB * (double) wF * (mB - mF) * (mB - mF);
+            if (var > maxVar) {
+                maxVar = var;
+                best = t;
+            }
+        }
+        return best;
     }
 
     /**
