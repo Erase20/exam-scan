@@ -6,6 +6,7 @@ import java.awt.Graphics2D;
 import java.awt.RenderingHints;
 import java.awt.image.BufferedImage;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -157,15 +158,33 @@ public class PerspectiveCorrector {
                 hist[g]++;
             }
         }
-        int threshold = otsu(hist, sw * sh);
-        if (threshold < 70 || threshold > 150) {
-            threshold = 110; // 异常直方图（空图/特殊光照）回退固定阈值
+        // 多阈值轮次：固定 110 优先（兼容旧版行为），Otsu 与其偏移作为补充。
+        // 手机光照复杂（阴影/反光/发灰纸张），单一阈值召回有限；每轮完整跑
+        // 「候选提取 + 几何校验」，误检仍会被拦截，只提高召回。
+        int otsuT = otsu(hist, sw * sh);
+        int[] thresholds = unique(new int[]{110, otsuT, otsuT - 25, otsuT + 25});
+        for (int threshold : thresholds) {
+            List<double[]> cand = collectCandidates(gray, threshold, sw, sh, step);
+            if (cand.size() < 4) {
+                log.info("定位标记不足（{} 个, 阈值 {}）", cand.size(), threshold);
+                continue;
+            }
+            double[][] quad = pickQuad(cand);
+            if (quad != null) {
+                return quad;
+            }
+            log.info("阈值 {} 下候选 {} 个但几何校验不通过", threshold, cand.size());
         }
+        log.info("所有阈值轮次均未定位成功");
+        return null;
+    }
+
+    /** 按阈值二值化后提取方块候选（连通域 BFS + 形状过滤），坐标为原图像素 */
+    private static List<double[]> collectCandidates(int[] gray, int threshold, int sw, int sh, int step) {
         boolean[] dark = new boolean[sw * sh];
         for (int i = 0; i < dark.length; i++) {
             dark[i] = gray[i] < threshold;
         }
-
         // 连通域标记（BFS）
         int[] labels = new int[sw * sh];
         List<int[]> boxes = new ArrayList<>(); // x,y,w,h,area
@@ -206,30 +225,30 @@ public class PerspectiveCorrector {
         }
 
         double imgArea = (double) sw * sh;
-        List<double[]> cand = new ArrayList<>(); // cx,cy,size(降采样px)
+        List<double[]> cand = new ArrayList<>(); // cx,cy,size(原图px)
         for (int[] b : boxes) {
             double bw = b[2], bh = b[3];
             double area = bw * bh;
             double ratio = bw / Math.max(1, bh);
             double fill = b[4] / Math.max(1, area);
-            // 实心方块：长宽比接近 1，填充率高，面积占比合理
+            // 实心方块：长宽比接近 1，填充率较高，面积占比合理。
+            // fill 0.72→0.62、bw 10→8：实时取景 700px 小帧里 marker 仅 ~17px，
+            // JPEG 压缩的边缘发糊会把填充率拉低，过严会漏检真定位点。
             if (area / imgArea > 0.00008 && area / imgArea < 0.06
-                    && ratio > 0.55 && ratio < 1.8 && fill > 0.72 && bw >= 10 && bh >= 10) {
+                    && ratio > 0.5 && ratio < 2.0 && fill > 0.62 && bw >= 8 && bh >= 8) {
                 cand.add(new double[]{(b[0] + bw / 2.0) * step, (b[1] + bh / 2.0) * step, (bw + bh) / 2.0 * step});
             }
         }
-        if (cand.size() < 4) {
-            log.info("定位标记不足（{} 个, 阈值 {}）", cand.size(), threshold);
-            return null;
-        }
+        return cand;
+    }
 
-        // 每个角按"越靠该角越优"排序，取前 3 个候选
+    /** 每角取前 4 个候选，枚举组合，第一个通过几何校验的即为定位结果 */
+    private static double[][] pickQuad(List<double[]> cand) {
         List<double[]> cTL = topBy(cand, p -> p[0] + p[1], true);
         List<double[]> cTR = topBy(cand, p -> p[0] - p[1], false);
         List<double[]> cBL = topBy(cand, p -> p[0] - p[1], true);
         List<double[]> cBR = topBy(cand, p -> p[0] + p[1], false);
-        int n = 3;
-        // 枚举组合（≤3^4=81），第一个通过几何校验的即为定位结果
+        int n = 4;
         for (int a = 0; a < n; a++) {
             for (int b = 0; b < n; b++) {
                 for (int c = 0; c < n; c++) {
@@ -250,7 +269,6 @@ public class PerspectiveCorrector {
                 }
             }
         }
-        log.info("定位候选 {} 个但几何校验全部不通过", cand.size());
         return null;
     }
 
@@ -262,27 +280,33 @@ public class PerspectiveCorrector {
         return "tl" + a + "/tr" + b + "/bl" + c + "/br" + d;
     }
 
-    /** 按 scoreKey 排序取前 n（asc=true 升序），坐标保持原图降采样像素 */
+    /** 按 scoreKey 排序取前 4（asc=true 升序），坐标为原图像素 */
     private static List<double[]> topBy(List<double[]> cand, java.util.function.ToDoubleFunction<double[]> key, boolean asc) {
         List<double[]> copy = new ArrayList<>(cand);
         copy.sort((p, q) -> {
             double d = key.applyAsDouble(p) - key.applyAsDouble(q);
             return asc ? Double.compare(d, 0) : Double.compare(-d, 0);
         });
-        return copy.size() > 3 ? copy.subList(0, 3) : copy;
+        return copy.size() > 4 ? copy.subList(0, 4) : copy;
+    }
+
+    /** 阈值候选去重（保持顺序） */
+    private static int[] unique(int[] arr) {
+        return Arrays.stream(arr).distinct().toArray();
     }
 
     /**
-     * 四点几何校验：定位方块尺寸接近、构成凸四边形、边长接近、内角接近 90°。
-     * 通过标准对正常透视拍摄足够宽松（卷面俯拍梯形变形也能通过），
-     * 但足以排除"页码块/题号块冒充定位点"或"阴影块混入"这类错位组合。
+     * 四点几何校验：定位方块尺寸接近、构成凸四边形、边长接近、内角合理。
+     * 容差按真实手持拍摄标定：近距离俯拍时近角/远角方块视觉尺寸可差 3 倍以上，
+     * 手机与纸面夹角较大（接近平视）时四边形内角可偏到 140°——
+     * 校验只需排除"页码块冒充定位点/阴影混入"这类组合，不可过严否则误杀真定位点。
      */
     private static boolean quadOk(double[] tl, double[] tr, double[] bl, double[] br) {
-        // 1. 尺寸一致性（降采样 px）——真定位点来自同一模板，大小应当接近
+        // 1. 尺寸一致性（原图 px）——真定位点来自同一模板，手持拍摄近远差容忍 3.5 倍
         double sTl = tl[2], sTr = tr[2], sBl = bl[2], sBr = br[2];
         double sMin = Math.min(Math.min(sTl, sTr), Math.min(sBl, sBr));
         double sMax = Math.max(Math.max(sTl, sTr), Math.max(sBl, sBr));
-        if (sMin <= 0 || sMax / sMin > 2.5) {
+        if (sMin <= 0 || sMax / sMin > 3.5) {
             return false;
         }
         // 2. 凸四边形（TL→TR→BR→BL 叉积同号）
@@ -301,7 +325,7 @@ public class PerspectiveCorrector {
         if (eMin <= 0 || eMax / eMin > 3.2) {
             return false;
         }
-        // 4. 内角在 50°~130°（正常拍摄的内角不会过分偏斜）
+        // 4. 内角在 40°~140°（强透视拍摄的内角偏移容忍）
         return angleOk(tl, tr, bl) && angleOk(tr, br, tl)
                 && angleOk(br, bl, tr) && angleOk(bl, tl, br);
     }
@@ -314,7 +338,7 @@ public class PerspectiveCorrector {
         return Math.hypot(p[0] - q[0], p[1] - q[1]);
     }
 
-    /** 顶点 v 处的内角（p→v→q）是否在 50°~130° */
+    /** 顶点 v 处的内角（p→v→q）是否在 40°~140° */
     private static boolean angleOk(double[] p, double[] v, double[] q) {
         double a1 = Math.atan2(p[1] - v[1], p[0] - v[0]);
         double a2 = Math.atan2(q[1] - v[1], q[0] - v[0]);
@@ -322,7 +346,7 @@ public class PerspectiveCorrector {
         if (deg > 180) {
             deg = 360 - deg;
         }
-        return deg > 50 && deg < 130;
+        return deg > 40 && deg < 140;
     }
 
     /** Otsu 大津法自动阈值（类间方差最大） */
