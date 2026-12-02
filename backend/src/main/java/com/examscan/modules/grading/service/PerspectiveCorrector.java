@@ -29,7 +29,7 @@ public class PerspectiveCorrector {
         src = trimToSinglePage(src, pageW, pageH);
         try {
             double[][] tgt = targetMarkerCenters(layout, pageW, pageH);
-            double[][] srcPts = findMarkerCenters(src);
+            double[][] srcPts = findMarkerCenters(src, pageW, pageH);
             if (srcPts != null) {
                 double[] h = solveHomography(srcPts, tgt);
                 if (h != null) {
@@ -53,7 +53,7 @@ public class PerspectiveCorrector {
      */
     public static BufferedImage autoCorrect(BufferedImage src, int pageW, int pageH) {
         BufferedImage page = trimToSinglePage(src, pageW, pageH);
-        double[][] pts = findMarkerCenters(page);
+        double[][] pts = findMarkerCenters(page, pageW, pageH);
         if (pts == null) {
             log.info("自动裁切：未找到四角定位标记");
             return null;
@@ -65,7 +65,7 @@ public class PerspectiveCorrector {
 
     /** 实时取景用：只返回 TL/TR/BL/BR 四点（原图像素坐标），未找到返回 null */
     public static double[][] detectMarkers(BufferedImage src, int pageW, int pageH) {
-        return findMarkerCenters(trimToSinglePage(src, pageW, pageH));
+        return findMarkerCenters(trimToSinglePage(src, pageW, pageH), pageW, pageH);
     }
 
     /**
@@ -143,7 +143,7 @@ public class PerspectiveCorrector {
      *     按"靠近该角 + 尺寸一致"枚举组合并做几何校验（凸四边形、边长接近、内角合理），
      *     选第一个通过校验的组合，避免单一极值候选被干扰块顶掉。
      */
-    private static double[][] findMarkerCenters(BufferedImage img) {
+    private static double[][] findMarkerCenters(BufferedImage img, int pageW, int pageH) {
         int w = img.getWidth(), h = img.getHeight();
         // 降采样加速（每 2 像素取 1）
         int step = Math.max(1, Math.min(w, h) / 1200);
@@ -158,22 +158,22 @@ public class PerspectiveCorrector {
                 hist[g]++;
             }
         }
-        // 多阈值轮次：固定 110 优先（兼容旧版行为），Otsu 与其偏移作为补充。
-        // 手机光照复杂（阴影/反光/发灰纸张），单一阈值召回有限；每轮完整跑
-        // 「候选提取 + 几何校验」，误检仍会被拦截，只提高召回。
+        // 阈值扫描序列：真实手机照片（JPEG 压缩 + 发灰纸张 + 阴影）里 marker
+        // 灰度跨度很大——阈值 110 时 marker 碎裂、阈值过高时阴影粘连，因此
+        // 扫描 110~170 中段 + Otsu，每轮完整跑「候选提取 + 几何校验 + 目标位置验证」。
         int otsuT = otsu(hist, sw * sh);
-        int[] thresholds = unique(new int[]{110, otsuT, otsuT - 25, otsuT + 25});
+        int[] thresholds = unique(new int[]{110, 120, 130, 140, 150, 160, 170, otsuT, otsuT - 25, otsuT + 25});
         for (int threshold : thresholds) {
             List<double[]> cand = collectCandidates(gray, threshold, sw, sh, step);
             if (cand.size() < 4) {
                 log.info("定位标记不足（{} 个, 阈值 {}）", cand.size(), threshold);
                 continue;
             }
-            double[][] quad = pickQuad(cand);
+            double[][] quad = pickQuad(cand, img, pageW, pageH);
             if (quad != null) {
                 return quad;
             }
-            log.info("阈值 {} 下候选 {} 个但几何校验不通过", threshold, cand.size());
+            log.info("阈值 {} 下候选 {} 个但校验/目标验证不通过", threshold, cand.size());
         }
         log.info("所有阈值轮次均未定位成功");
         return null;
@@ -242,8 +242,13 @@ public class PerspectiveCorrector {
         return cand;
     }
 
-    /** 每角取前 4 个候选，枚举组合，第一个通过几何校验的即为定位结果 */
-    private static double[][] pickQuad(List<double[]> cand) {
+    /**
+     * 每角取前 4 个候选，枚举组合，第一个通过「几何校验 + 目标位置验证」的即为定位结果。
+     * 目标位置验证是防倾斜的关键：选错组合（页码块等冒充定位点）时几何形状也能合法，
+     * 但按它求出的单应矩阵拉正后，模板四角位置不会再有黑方块——直接拒绝换下一组合。
+     */
+    private static double[][] pickQuad(List<double[]> cand, BufferedImage img, int pageW, int pageH) {
+        double[][] tgt = targetMarkerCenters(Map.of(), pageW, pageH);
         List<double[]> cTL = topBy(cand, p -> p[0] + p[1], true);
         List<double[]> cTR = topBy(cand, p -> p[0] - p[1], false);
         List<double[]> cBL = topBy(cand, p -> p[0] - p[1], true);
@@ -257,19 +262,69 @@ public class PerspectiveCorrector {
                             continue;
                         }
                         double[] tl = cTL.get(a), tr = cTR.get(b), bl = cBL.get(c), br = cBR.get(d);
-                        if (quadOk(tl, tr, bl, br)) {
-                            log.info("定位标记坐标(几何校验通过 {}): TL({},{}), TR({},{}), BL({},{}), BR({},{})",
+                        if (!quadOk(tl, tr, bl, br)) {
+                            continue;
+                        }
+                        double[][] srcPts = new double[][]{center(tl), center(tr), center(bl), center(br)};
+                        if (targetsMatch(img, srcPts, tgt)) {
+                            log.info("定位标记坐标(校验通过 {}): TL({},{}), TR({},{}), BL({},{}), BR({},{})",
                                     comboName(a, b, c, d),
                                     (int) tl[0], (int) tl[1], (int) tr[0], (int) tr[1],
                                     (int) bl[0], (int) bl[1], (int) br[0], (int) br[1]);
-                            return new double[][]{
-                                    center(tl), center(tr), center(bl), center(br)};
+                            return srcPts;
                         }
+                        log.info("组合 {} 几何合法但模板四角位置无对应黑方块，排除", comboName(a, b, c, d));
                     }
                 }
             }
         }
         return null;
+    }
+
+    /**
+     * 目标位置验证：按 4 点解单应矩阵，检查拉正后模板 4 个 marker 中心邻域
+     * 在源图中是否确有黑方块（暗像素比例），全部满足才算真定位。
+     */
+    private static boolean targetsMatch(BufferedImage img, double[][] srcPts, double[][] tgt) {
+        double[] h = solveHomography(srcPts, tgt);
+        if (h == null) {
+            return false;
+        }
+        double[] inv = invert3x3(new double[][]{
+                {h[0], h[1], h[2]}, {h[3], h[4], h[5]}, {h[6], h[7], h[8]}});
+        if (inv == null) {
+            return false;
+        }
+        // 对每个目标 marker 中心 ±12px 采 5×5 网格，逆映射回源图统计暗像素比例
+        int sw = img.getWidth(), sh = img.getHeight();
+        for (double[] t : tgt) {
+            int dark = 0, total = 0;
+            for (int dy = -12; dy <= 12; dy += 6) {
+                for (int dx = -12; dx <= 12; dx += 6) {
+                    int x = (int) t[0] + dx, y = (int) t[1] + dy;
+                    if (x < 0 || y < 0 || x >= sw || y >= sh) {
+                        continue;
+                    }
+                    double denom = inv[6] * x + inv[7] * y + inv[8];
+                    if (Math.abs(denom) < 1e-10) {
+                        continue;
+                    }
+                    double sx = (inv[0] * x + inv[1] * y + inv[2]) / denom;
+                    double sy = (inv[3] * x + inv[4] * y + inv[5]) / denom;
+                    int rgb = sampleBilinear(img, sx, sy, new int[sw]);
+                    int g = (((rgb >> 16) & 0xFF) * 299 + ((rgb >> 8) & 0xFF) * 587 + (rgb & 0xFF) * 114) / 1000;
+                    total++;
+                    if (g < 140) {
+                        dark++;
+                    }
+                }
+            }
+            // marker 是实心方块：中心邻域至少 1/4 暗像素（容忍光照/模糊）
+            if (total == 0 || dark * 4 < total) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static double[] center(double[] p) {
