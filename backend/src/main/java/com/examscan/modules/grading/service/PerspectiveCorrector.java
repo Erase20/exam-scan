@@ -174,7 +174,7 @@ public class PerspectiveCorrector {
             // 验证时的暗判定线用图自身 Otsu 阈值：印刷不清晰的 marker 灰度偏浅
             // （150~190），固定 g<140 会把"正确的四角组合"误杀——这正是旧版
             // 能过、新版反而失败的主因。淡印图 Otsu 高，淡印 marker 也能算"暗"。
-            all.addAll(pickQuad(cand, img, pageW, pageH, Math.min(otsuT, 185)));
+            all.addAll(pickQuad(cand, img, pageW, pageH, Math.min(otsuT, 170)));
         }
         if (all.isEmpty()) {
             log.info("所有阈值轮次均未定位成功");
@@ -267,10 +267,19 @@ public class PerspectiveCorrector {
     private static List<ScoredQuad> pickQuad(List<double[]> cand, BufferedImage img, int pageW, int pageH, int darkLine) {
         List<ScoredQuad> out = new ArrayList<>();
         double[][] tgt = targetMarkerCenters(Map.of(), pageW, pageH);
-        List<double[]> cTL = topBy(cand, p -> p[0] + p[1], true);
-        List<double[]> cTR = topBy(cand, p -> p[0] - p[1], false);
-        List<double[]> cBL = topBy(cand, p -> p[0] - p[1], true);
-        List<double[]> cBR = topBy(cand, p -> p[0] + p[1], false);
+        // 角部象限先验：定位点印在页面四角，拍进照片后必然落在对应角落区域
+        //（容忍页面在画面中略偏，取 0.45~0.55 的宽松象限边界）。
+        // 卷面内部的页码块/涂卡块群可能拼出几何合法的"斜四边形"骗过其它校验，
+        // 但永远不可能整体落进四角象限——此先验直接击杀这类冒充组合。
+        double iw = img.getWidth(), ih = img.getHeight();
+        List<double[]> cTL = topBy(cand, p -> p[0] + p[1], true,
+                p -> p[0] < iw * 0.55 && p[1] < ih * 0.55);
+        List<double[]> cTR = topBy(cand, p -> p[0] - p[1], false,
+                p -> p[0] > iw * 0.45 && p[1] < ih * 0.55);
+        List<double[]> cBL = topBy(cand, p -> p[0] - p[1], true,
+                p -> p[0] < iw * 0.55 && p[1] > ih * 0.45);
+        List<double[]> cBR = topBy(cand, p -> p[0] + p[1], false,
+                p -> p[0] > iw * 0.45 && p[1] > ih * 0.45);
         int n = 4;
         for (int a = 0; a < n; a++) {
             for (int b = 0; b < n; b++) {
@@ -428,9 +437,15 @@ public class PerspectiveCorrector {
         return "tl" + a + "/tr" + b + "/bl" + c + "/br" + d;
     }
 
-    /** 按 scoreKey 排序取前 4（asc=true 升序），坐标为原图像素 */
-    private static List<double[]> topBy(List<double[]> cand, java.util.function.ToDoubleFunction<double[]> key, boolean asc) {
-        List<double[]> copy = new ArrayList<>(cand);
+    /** 按 scoreKey 排序取前 4（asc=true 升序），仅保留通过 pred 象限校验的候选 */
+    private static List<double[]> topBy(List<double[]> cand, java.util.function.ToDoubleFunction<double[]> key,
+                                        boolean asc, java.util.function.Predicate<double[]> pred) {
+        List<double[]> copy = new ArrayList<>();
+        for (double[] p : cand) {
+            if (pred.test(p)) {
+                copy.add(p);
+            }
+        }
         copy.sort((p, q) -> {
             double d = key.applyAsDouble(p) - key.applyAsDouble(q);
             return asc ? Double.compare(d, 0) : Double.compare(-d, 0);
