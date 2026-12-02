@@ -3,6 +3,7 @@ package com.examscan.modules.question.controller;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.examscan.common.BizException;
 import com.examscan.common.R;
+import com.examscan.modules.grading.service.GradingService;
 import com.examscan.modules.question.dto.QuestionQuery;
 import com.examscan.modules.question.entity.Question;
 import com.examscan.modules.question.mapper.QuestionMapper;
@@ -30,6 +31,7 @@ public class QuestionController {
     private final QuestionSearchService searchService;
     private final QuestionExportService exportService;
     private final QuestionMapper questionMapper;
+    private final GradingService gradingService;
 
     /** 搜题：条件 + 关键词分页 */
     @PostMapping("/search")
@@ -96,6 +98,8 @@ public class QuestionController {
      *
      * id 为空 = 手动新增一道题（source 记为 MANUAL，补齐各字段默认值）；
      * id 非空 = 校正已有题目（OCR 识别结果或历史数据）。
+     * 编辑时若标准答案发生变化，自动对该题目关联的所有阅卷记录重判——
+     * 答题详情/错题统计读的是判分快照，不重判就会与新答案不一致。
      */
     @PostMapping
     public R<Question> save(@RequestBody Question q) {
@@ -113,7 +117,14 @@ public class QuestionController {
             q.setDeleted(0);
             questionMapper.insert(q);
         } else {
+            Question old = questionMapper.selectById(q.getId());
             questionMapper.updateById(q);
+            boolean answerChanged = old != null && !java.util.Objects.equals(
+                    old.getAnswer() == null ? "" : old.getAnswer().trim(),
+                    q.getAnswer() == null ? "" : q.getAnswer().trim());
+            if (answerChanged) {
+                gradingService.regradeQuestion(q.getId());
+            }
         }
         return R.ok(q);
     }

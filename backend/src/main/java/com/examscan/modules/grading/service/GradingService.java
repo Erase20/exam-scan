@@ -1293,6 +1293,110 @@ public class GradingService {
     }
 
     /**
+     * 标准答案变更后的自动重判：该题目可能被多张试卷引用，对这些试卷的全部阅卷记录，
+     * 按当前标准答案重新比对已识别的学生作答（detailJson 快照），重算客观题判定与得分，
+     * 并同步重算总分。答题详情与错题统计读的就是这份明细，重判后即自动一致。
+     * 主观题（MANUAL）与空白作答（BLANK）不随标准答案变化，保持原样。
+     *
+     * @return {updatedSheets 重判记录数, changedSheets 判定发生变化的记录数}
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> regradeQuestion(Long questionId) {
+        List<PaperItem> items = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
+                .eq(PaperItem::getQuestionId, questionId));
+        Question q = questionMapper.selectById(questionId);
+        if (items.isEmpty() || q == null) {
+            return Map.of("updatedSheets", 0, "changedSheets", 0);
+        }
+        Map<Long, PaperItem> itemMap = items.stream()
+                .collect(Collectors.toMap(PaperItem::getId, i -> i, (a, b) -> a));
+        int updated = 0;
+        List<Long> paperIds = items.stream().map(PaperItem::getPaperId).distinct().toList();
+        for (Long paperId : paperIds) {
+            List<GradeSheet> sheets = gradeSheetMapper.selectList(new LambdaQueryWrapper<GradeSheet>()
+                    .eq(GradeSheet::getPaperId, paperId).orderByAsc(GradeSheet::getId));
+            for (GradeSheet gs : sheets) {
+                if (gs.getDetailJson() == null || gs.getDetailJson().isBlank()) {
+                    continue;
+                }
+                List<Map<String, Object>> details;
+                try {
+                    details = json.readValue(gs.getDetailJson(),
+                            new TypeReference<List<Map<String, Object>>>() {
+                            });
+                } catch (Exception e) {
+                    log.warn("重判解析明细失败 gradeId={}: {}", gs.getId(), e.getMessage());
+                    continue;
+                }
+                boolean anyChange = false;
+                BigDecimal objSum = BigDecimal.ZERO, subjSum = BigDecimal.ZERO;
+                for (Map<String, Object> d : details) {
+                    Long itemId = toLong(d.get("paperItemId"));
+                    PaperItem it = itemId == null ? null : itemMap.get(itemId);
+                    // 非本题目的明细保持原样，但计入总分汇总
+                    if (it != null && !"MANUAL".equals(String.valueOf(d.get("verdict")))) {
+                        String sa = d.get("studentAnswer") == null ? "" : String.valueOf(d.get("studentAnswer")).trim();
+                        if (!sa.isBlank()) {
+                            // 与判分时一致的答案映射：判断题 √/× → A/B，选择题随机重排映射
+                            String standard = q.getAnswer() == null ? "" : q.getAnswer().trim();
+                            if ("JUDGE".equals(it.getQType())) {
+                                if (standard.contains("√") || standard.contains("对") || standard.contains("正确")) {
+                                    standard = "A";
+                                } else if (standard.contains("×") || standard.contains("错")) {
+                                    standard = "B";
+                                }
+                            }
+                            standard = remapStandardAnswer(standard, it.getOptionOrder());
+                            boolean ok = standard.equals(sa) || standard.contains(sa);
+                            BigDecimal newGot = ok
+                                    ? (it.getScore() == null ? BigDecimal.ZERO : it.getScore())
+                                    : BigDecimal.ZERO;
+                            BigDecimal oldGot = toScore(d.get("gotScore"));
+                            if (oldGot == null) {
+                                oldGot = BigDecimal.ZERO;
+                            }
+                            String oldVerdict = String.valueOf(d.get("verdict"));
+                            if (newGot.compareTo(oldGot) != 0 || !oldVerdict.equals(ok ? "CORRECT" : "WRONG")) {
+                                anyChange = true;
+                            }
+                            d.put("standardAnswer", standard);
+                            d.put("verdict", ok ? "CORRECT" : "WRONG");
+                            d.put("score", it.getScore() == null ? d.get("score") : it.getScore());
+                            d.put("gotScore", newGot);
+                        }
+                    }
+                    BigDecimal got = toScore(d.get("gotScore"));
+                    if (got == null) {
+                        got = BigDecimal.ZERO;
+                    }
+                    if ("MANUAL".equals(String.valueOf(d.get("verdict")))) {
+                        subjSum = subjSum.add(got);
+                    } else {
+                        objSum = objSum.add(got);
+                    }
+                }
+                if (!anyChange) {
+                    continue;
+                }
+                try {
+                    gs.setDetailJson(json.writeValueAsString(details));
+                    gs.setObjectiveScore(objSum.setScale(1, RoundingMode.HALF_UP));
+                    gs.setSubjectiveScore(subjSum.setScale(1, RoundingMode.HALF_UP));
+                    gs.setTotalScore(objSum.add(subjSum).setScale(1, RoundingMode.HALF_UP));
+                    gradeSheetMapper.updateById(gs);
+                    updated++;
+                } catch (Exception e) {
+                    log.warn("重判写回失败 gradeId={}: {}", gs.getId(), e.getMessage());
+                }
+            }
+        }
+        if (updated > 0) {
+            log.info("标准答案变更重判 questionId={} paperIds={} 更新 {} 条阅卷记录", questionId, paperIds, updated);
+        }
+        return Map.of("updatedSheets", updated, "changedSheets", updated);
+    }
+
+    /**
      * 错题统计：聚合该试卷全部阅卷记录的逐题明细，按题统计失分人数与出错率，
      * 按出错率由高到低返回；每题附失分考生名单（含判分与作答），供错题重新组卷。
      * 同一考生（考号+班级+姓名一致）的多条记录只计最高分那条，与阅卷统计口径一致。
