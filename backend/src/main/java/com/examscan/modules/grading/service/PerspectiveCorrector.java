@@ -164,7 +164,6 @@ public class PerspectiveCorrector {
         // 统一收集评分，最终取总分最高的组合（目标验证强度 + 几何规整度）。
         int otsuT = otsu(hist, sw * sh);
         int[] thresholds = unique(new int[]{110, 120, 130, 140, 150, 160, 170, otsuT, otsuT - 25, otsuT + 25});
-        List<ScoredQuad> all = new ArrayList<>();
         for (int threshold : thresholds) {
             List<double[]> cand = collectCandidates(gray, threshold, sw, sh, step);
             if (cand.size() < 4) {
@@ -172,23 +171,26 @@ public class PerspectiveCorrector {
                 continue;
             }
             // 验证时的暗判定线用图自身 Otsu 阈值：印刷不清晰的 marker 灰度偏浅
-            // （150~190），固定 g<140 会把"正确的四角组合"误杀——这正是旧版
-            // 能过、新版反而失败的主因。淡印图 Otsu 高，淡印 marker 也能算"暗"。
-            all.addAll(pickQuad(cand, img, pageW, pageH, Math.min(otsuT, 170)));
+            // （150~190），固定 g<140 会把"正确的四角组合"误杀。
+            List<ScoredQuad> quads = pickQuad(cand, img, pageW, pageH, Math.min(otsuT, 170));
+            if (quads.isEmpty()) {
+                continue;
+            }
+            // 轮内择优、低阈值轮优先：低阈值下干扰块最少、marker 核心最实，
+            // 实测真样本 T=110 即唯一真组合；高阈值轮干扰粘连产生的组合
+            // 分数会反超真组合，不可跨轮盲比。低轮失败自然降级到下一轮。
+            quads.sort((x, y) -> Double.compare(y.score(), x.score()));
+            ScoredQuad best = quads.get(0);
+            log.info("定位成功(阈值 {}, 评分 {}): TL({},{}), TR({},{}), BL({},{}), BR({},{})",
+                    threshold, String.format("%.2f", best.score()),
+                    (int) best.pts()[0][0], (int) best.pts()[0][1],
+                    (int) best.pts()[1][0], (int) best.pts()[1][1],
+                    (int) best.pts()[2][0], (int) best.pts()[2][1],
+                    (int) best.pts()[3][0], (int) best.pts()[3][1]);
+            return best.pts();
         }
-        if (all.isEmpty()) {
-            log.info("所有阈值轮次均未定位成功");
-            return null;
-        }
-        all.sort((x, y) -> Double.compare(y.score(), x.score()));
-        ScoredQuad best = all.get(0);
-        log.info("定位成功(评分 {}, {} 组合择优): TL({},{}), TR({},{}), BL({},{}), BR({},{})",
-                String.format("%.2f", best.score()), all.size(),
-                (int) best.pts()[0][0], (int) best.pts()[0][1],
-                (int) best.pts()[1][0], (int) best.pts()[1][1],
-                (int) best.pts()[2][0], (int) best.pts()[2][1],
-                (int) best.pts()[3][0], (int) best.pts()[3][1]);
-        return best.pts();
+        log.info("所有阈值轮次均未定位成功");
+        return null;
     }
 
     /** 按阈值二值化后提取方块候选（连通域 BFS + 形状过滤），坐标为原图像素 */
@@ -290,6 +292,18 @@ public class PerspectiveCorrector {
                         }
                         double[] tl = cTL.get(a), tr = cTR.get(b), bl = cBL.get(c), br = cBR.get(d);
                         if (!quadOk(tl, tr, bl, br)) {
+                            continue;
+                        }
+                        // 边长缩放比一致性：真透视拍摄下四条边相对模板对应边的
+                        // 缩放系数接近（同一缩放场，近远差 ~1.2）；干扰组合的比例
+                        // 杂乱无章（实测 0.47~1.01）。强判据，专杀"部分真点+部分干扰"。
+                        double topE = dist(tl, tr), bottomE = dist(bl, br);
+                        double leftE = dist(tl, bl), rightE = dist(tr, br);
+                        double s1 = topE / (pageW - 340.0), s2 = bottomE / (pageW - 340.0);
+                        double s3 = leftE / (pageH - 340.0), s4 = rightE / (pageH - 340.0);
+                        double sMin = Math.min(Math.min(s1, s2), Math.min(s3, s4));
+                        double sMax = Math.max(Math.max(s1, s2), Math.max(s3, s4));
+                        if (sMin <= 0.05 || sMax / sMin > 1.4) {
                             continue;
                         }
                         double[][] srcPts = new double[][]{center(tl), center(tr), center(bl), center(br)};
@@ -420,8 +434,8 @@ public class PerspectiveCorrector {
 
     /** 四边形规整度 0~1：内角越接近 90°、边长/尺寸越一致，越像同一模板的四角 */
     private static double regularness(double[] tl, double[] tr, double[] bl, double[] br) {
-        double dev = (angleDev(tl, tr, bl) + angleDev(tr, br, tl)
-                + angleDev(br, bl, tr) + angleDev(bl, tl, br)) / 4.0;
+        double dev = (angleDev(tr, tl, bl) + angleDev(tl, tr, br)
+                + angleDev(bl, br, tl) + angleDev(br, bl, tr)) / 4.0;
         double angScore = 1 - Math.min(1, dev / 50);
         double top = dist(tl, tr), bottom = dist(bl, br);
         double left = dist(tl, bl), right = dist(tr, br);
@@ -496,8 +510,11 @@ public class PerspectiveCorrector {
             return false;
         }
         // 4. 内角在 40°~140°（强透视拍摄的内角偏移容忍）
-        return angleOk(tl, tr, bl) && angleOk(tr, br, tl)
-                && angleOk(br, bl, tr) && angleOk(bl, tl, br);
+        // 注意顶点-邻点配对：TL 角的邻点是 TR 和 BL，不可混入对角点 BR！
+        return angleOk(tr, tl, bl)   // TL 角：v=tl, 邻点 tr/bl
+                && angleOk(tl, tr, br)   // TR 角：v=tr, 邻点 tl/br
+                && angleOk(bl, br, tl)   // BR 角：v=br, 邻点 bl/tl
+                && angleOk(br, bl, tr);  // BL 角：v=bl, 邻点 br/tr
     }
 
     private static double cross(double[] o, double[] p, double[] q) {
