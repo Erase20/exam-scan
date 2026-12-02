@@ -171,7 +171,10 @@ public class PerspectiveCorrector {
                 log.info("定位标记不足（{} 个, 阈值 {}）", cand.size(), threshold);
                 continue;
             }
-            all.addAll(pickQuad(cand, img, pageW, pageH));
+            // 验证时的暗判定线用图自身 Otsu 阈值：印刷不清晰的 marker 灰度偏浅
+            // （150~190），固定 g<140 会把"正确的四角组合"误杀——这正是旧版
+            // 能过、新版反而失败的主因。淡印图 Otsu 高，淡印 marker 也能算"暗"。
+            all.addAll(pickQuad(cand, img, pageW, pageH, Math.min(otsuT, 185)));
         }
         if (all.isEmpty()) {
             log.info("所有阈值轮次均未定位成功");
@@ -241,10 +244,11 @@ public class PerspectiveCorrector {
             double ratio = bw / Math.max(1, bh);
             double fill = b[4] / Math.max(1, area);
             // 实心方块：长宽比接近 1，填充率较高，面积占比合理。
-            // fill 0.72→0.62、bw 10→8：实时取景 700px 小帧里 marker 仅 ~17px，
-            // JPEG 压缩的边缘发糊会把填充率拉低，过严会漏检真定位点。
+            // fill 0.52、bw 6：印刷不清晰的 marker 边缘断续/发虚，与阴影粘连时
+            // 填充率会掉到 0.5x；实时取景 700px 小帧里 marker 仅 ~17px。
+            // 过严会漏检真定位点，误检由几何校验+目标验证+评分择优兜底。
             if (area / imgArea > 0.00008 && area / imgArea < 0.06
-                    && ratio > 0.5 && ratio < 2.0 && fill > 0.62 && bw >= 8 && bh >= 8) {
+                    && ratio > 0.5 && ratio < 2.0 && fill > 0.52 && bw >= 6 && bh >= 6) {
                 cand.add(new double[]{(b[0] + bw / 2.0) * step, (b[1] + bh / 2.0) * step, (bw + bh) / 2.0 * step});
             }
         }
@@ -260,7 +264,7 @@ public class PerspectiveCorrector {
      * 不取"第一个通过"而是全量收集——准确率靠最终择优保证：
      * 真定位组合的目标验证暗比例显著高于干扰组合（真 marker 是实心黑方块）。
      */
-    private static List<ScoredQuad> pickQuad(List<double[]> cand, BufferedImage img, int pageW, int pageH) {
+    private static List<ScoredQuad> pickQuad(List<double[]> cand, BufferedImage img, int pageW, int pageH, int darkLine) {
         List<ScoredQuad> out = new ArrayList<>();
         double[][] tgt = targetMarkerCenters(Map.of(), pageW, pageH);
         List<double[]> cTL = topBy(cand, p -> p[0] + p[1], true);
@@ -280,14 +284,69 @@ public class PerspectiveCorrector {
                             continue;
                         }
                         double[][] srcPts = new double[][]{center(tl), center(tr), center(bl), center(br)};
-                        double ratio = targetMatchRatio(img, srcPts, tgt);
+                        double ratio = targetMatchRatio(img, srcPts, tgt, darkLine);
                         if (ratio < 0) {
                             continue; // 模板四角位置无对应黑方块：冒充组合，排除
                         }
-                        out.add(new ScoredQuad(ratio * 2.0 + regularness(tl, tr, bl, br), srcPts));
+                        // 质心精修：淡印/断续 marker 的连通域中心有偏差，用局部暗像
+                        // 素加权质心替代，提升定位精度；精修后再验证，取更高分点
+                        double[][] ref = refineCenters(img, srcPts,
+                                new double[]{tl[2], tr[2], bl[2], br[2]}, darkLine);
+                        double ratioRef = targetMatchRatio(img, ref, tgt, darkLine);
+                        if (ratioRef >= 0 && ratioRef > ratio) {
+                            out.add(new ScoredQuad(ratioRef * 2.0 + regularness(tl, tr, bl, br), ref));
+                        } else {
+                            out.add(new ScoredQuad(ratio * 2.0 + regularness(tl, tr, bl, br), srcPts));
+                        }
                     }
                 }
             }
+        }
+        return out;
+    }
+
+    /**
+     * 质心精修（亚像素级）：在候选点附近窗口内按图片自身暗判定线计算暗像素
+     * 加权质心（越暗权重越高，淡印边缘噪声权重低）。印刷不清晰时 marker 的
+     * 连通域往往边缘断续、bbox 中心偏移 1~3px——直接拉正就是肉眼可见的倾斜，
+     * 质心精修能把这种偏差消掉。质心跑出窗口则保持原点。
+     */
+    private static double[][] refineCenters(BufferedImage img, double[][] pts, double[] sizes, int darkLine) {
+        int sw = img.getWidth(), sh = img.getHeight();
+        double[][] out = new double[4][2];
+        for (int k = 0; k < 4; k++) {
+            double cx = pts[k][0], cy = pts[k][1];
+            double r = Math.max(8, sizes[k] * 0.9); // 半窗 ≈ marker 半径
+            int iStep = Math.max(1, (int) r / 10);
+            double sx = 0, sy = 0, wsum = 0;
+            int cnt = 0, total = 0;
+            for (int dy = (int) -r; dy <= (int) r; dy += iStep) {
+                for (int dx = (int) -r; dx <= (int) r; dx += iStep) {
+                    int x = (int) cx + dx, y = (int) cy + dy;
+                    if (x < 0 || y < 0 || x >= sw || y >= sh) {
+                        continue;
+                    }
+                    total++;
+                    int rgb = img.getRGB(x, y);
+                    int g = (((rgb >> 16) & 0xFF) * 299 + ((rgb >> 8) & 0xFF) * 587 + (rgb & 0xFF) * 114) / 1000;
+                    if (g < darkLine) {
+                        double w = Math.max(1, darkLine - g);
+                        sx += x * w;
+                        sy += y * w;
+                        wsum += w;
+                        cnt++;
+                    }
+                }
+            }
+            if (wsum > 0 && cnt * 3 >= total) {
+                double nx = sx / wsum, ny = sy / wsum;
+                if (Math.abs(nx - cx) <= r && Math.abs(ny - cy) <= r) {
+                    cx = nx;
+                    cy = ny;
+                }
+            }
+            out[k][0] = cx;
+            out[k][1] = cy;
         }
         return out;
     }
@@ -298,7 +357,7 @@ public class PerspectiveCorrector {
      * 真 marker 是实心印刷黑块，中心邻域暗比例通常 >70%；
      * 冒充组合即使"碰巧四角有黑"也难有这种实心度，45% 门槛即可拦截。
      */
-    private static double targetMatchRatio(BufferedImage img, double[][] srcPts, double[][] tgt) {
+    private static double targetMatchRatio(BufferedImage img, double[][] srcPts, double[][] tgt, int darkLine) {
         double[] h = solveHomography(srcPts, tgt);
         if (h == null) {
             return -1;
@@ -391,11 +450,12 @@ public class PerspectiveCorrector {
      * 校验只需排除"页码块冒充定位点/阴影混入"这类组合，不可过严否则误杀真定位点。
      */
     private static boolean quadOk(double[] tl, double[] tr, double[] bl, double[] br) {
-        // 1. 尺寸一致性（原图 px）——真定位点来自同一模板，手持拍摄近远差容忍 3.5 倍
+        // 1. 尺寸一致性（原图 px）——真定位点来自同一模板，手持拍摄近远差 +
+        // 淡印粘连导致的 bbox 偏大，容忍 4.5 倍
         double sTl = tl[2], sTr = tr[2], sBl = bl[2], sBr = br[2];
         double sMin = Math.min(Math.min(sTl, sTr), Math.min(sBl, sBr));
         double sMax = Math.max(Math.max(sTl, sTr), Math.max(sBl, sBr));
-        if (sMin <= 0 || sMax / sMin > 3.5) {
+        if (sMin <= 0 || sMax / sMin > 4.5) {
             return false;
         }
         // 2. 凸四边形（TL→TR→BR→BL 叉积同号）
