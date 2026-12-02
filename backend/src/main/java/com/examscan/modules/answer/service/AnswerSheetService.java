@@ -6,6 +6,7 @@ import com.examscan.common.BizException;
 import com.examscan.modules.answer.dto.AnswerSetRequest;
 import com.examscan.modules.answer.entity.AnswerSheet;
 import com.examscan.modules.answer.mapper.AnswerSheetMapper;
+import com.examscan.modules.grading.service.GradingService;
 import com.examscan.modules.paper.entity.Paper;
 import com.examscan.modules.paper.entity.PaperItem;
 import com.examscan.modules.paper.mapper.PaperItemMapper;
@@ -54,6 +55,7 @@ public class AnswerSheetService {
     private final PaperMapper paperMapper;
     private final PaperItemMapper itemMapper;
     private final QuestionMapper questionMapper;
+    private final GradingService gradingService;
     private final ObjectMapper json = new ObjectMapper();
 
     // A4 @ 300dpi
@@ -611,11 +613,19 @@ public class AnswerSheetService {
                 continue;
             }
             String ans = normalizeAnswer(q.getQType(), it.getAnswer());
+            // 答案有变化才写库；变化后自动重判该题关联的全部阅卷记录，
+            // 否则答题详情/错题统计仍是旧答案的判定快照，出现答案不一致
+            boolean changed = !Objects.equals(
+                    q.getAnswer() == null ? "" : q.getAnswer().trim(),
+                    ans == null ? "" : ans.trim());
             Question upd = new Question();
             upd.setId(q.getId());
             upd.setAnswer(ans);
             questionMapper.updateById(upd);
             answers.put(q.getId(), ans);
+            if (changed) {
+                gradingService.regradeQuestion(q.getId());
+            }
         }
         if (answers.isEmpty()) {
             throw new BizException("没有可保存的题目");
