@@ -361,10 +361,15 @@ public class PerspectiveCorrector {
     }
 
     /**
-     * 目标位置验证（返回平均暗比例，-1 表示不合格）：按 4 点解单应矩阵，
-     * 检查拉正后模板 4 个 marker 中心邻域在源图中是否确有黑方块。
-     * 真 marker 是实心印刷黑块，中心邻域暗比例通常 >70%；
-     * 冒充组合即使"碰巧四角有黑"也难有这种实心度，45% 门槛即可拦截。
+     * 目标位置验证（返回四角平均暗比例，-1 表示不合格）：按 4 点解单应矩阵，
+     * 检查源图中模板 4 个 marker 位置附近是否确有黑方块。
+     *
+     * 区域验证而非精确点位：打印机"适应页面"会把整卡缩放 95% 左右，定位点
+     * 中心相对模板位置偏移可达 70px+；旧版 ±12px 精确邻域会把这个正确组合
+     * 整个拒掉（拍得再正也失败的真凶之一）。现在每角在 tgt ±130px 区域
+     * 稀疏采样统计暗比例——真 marker 居中时占 6%+，偏移后 2~4%，
+     * 无方块的空白角落 <1%。判分精度不受影响：H 由检测到的真四点决定，
+     * 打印缩放会在 warp 时自动放大还原。
      */
     private static double targetMatchRatio(BufferedImage img, double[][] srcPts, double[][] tgt, int darkLine) {
         double[] h = solveHomography(srcPts, tgt);
@@ -380,8 +385,8 @@ public class PerspectiveCorrector {
         double sum = 0;
         for (double[] t : tgt) {
             int dark = 0, total = 0;
-            for (int dy = -12; dy <= 12; dy += 6) {
-                for (int dx = -12; dx <= 12; dx += 6) {
+            for (int dy = -130; dy <= 130; dy += 26) {
+                for (int dx = -130; dx <= 130; dx += 26) {
                     int x = (int) t[0] + dx, y = (int) t[1] + dy;
                     if (x < 0 || y < 0 || x >= sw || y >= sh) {
                         continue;
@@ -395,7 +400,7 @@ public class PerspectiveCorrector {
                     int rgb = sampleBilinear(img, sx, sy, new int[sw]);
                     int g = (((rgb >> 16) & 0xFF) * 299 + ((rgb >> 8) & 0xFF) * 587 + (rgb & 0xFF) * 114) / 1000;
                     total++;
-                    if (g < 140) {
+                    if (g < darkLine) {
                         dark++;
                     }
                 }
@@ -404,7 +409,8 @@ public class PerspectiveCorrector {
                 return -1;
             }
             double ratio = dark / (double) total;
-            if (ratio < 0.45) {
+            // 四角附近必须能找到黑方块（打印缩放偏移容忍 ±130px）
+            if (ratio < 0.02) {
                 return -1;
             }
             sum += ratio;

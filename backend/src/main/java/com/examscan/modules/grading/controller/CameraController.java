@@ -33,6 +33,7 @@ public class CameraController {
     /**
      * 自动裁切：找到四个定位点则输出拉正后的标准 A4 页面（image/jpeg）；
      * 找不到返回 422，前端据此提示重拍，绝不静默返回未裁切的原图。
+     * 无论成败都存输入原图（保留最近 10 张）用于真实样本诊断。
      */
     @PostMapping("/auto-crop")
     public ResponseEntity<?> autoCrop(@RequestParam("file") MultipartFile file) {
@@ -40,6 +41,7 @@ public class CameraController {
         if (img == null) {
             return ResponseEntity.badRequest().body(Map.of("message", "无法读取图片"));
         }
+        saveArchive(file, true);
         BufferedImage out;
         try {
             out = PerspectiveCorrector.autoCorrect(img, PAGE_W, PAGE_H);
@@ -47,7 +49,6 @@ public class CameraController {
             return ResponseEntity.status(422).body(Map.of("message", "定位点校正失败: " + e.getMessage()));
         }
         if (out == null) {
-            saveFailArchive(file); // 存下失败原图，便于离线诊断真实拍摄场景
             return ResponseEntity.status(422).body(Map.of("message", "未识别到四角定位点"));
         }
         try {
@@ -105,16 +106,15 @@ public class CameraController {
     }
 
     /**
-     * 定位失败时把原图存档（保留最近 10 张），用于离线复现与算法诊断，
+     * 把输入原图存档（保留最近 10 张），用于离线复现与算法诊断，
      * 避免没有真实样本只能盲调参数。
      */
-    private void saveFailArchive(MultipartFile file) {
+    private void saveArchive(MultipartFile file, boolean ok) {
         try {
             java.nio.file.Path dir = java.nio.file.Paths.get("logs", "marker-fail");
             java.nio.file.Files.createDirectories(dir);
-            java.nio.file.Path out = dir.resolve("fail-" + System.currentTimeMillis() + ".jpg");
+            java.nio.file.Path out = dir.resolve((ok ? "ok-" : "fail-") + System.currentTimeMillis() + ".jpg");
             java.nio.file.Files.write(out, file.getBytes());
-            // 只保留最近 10 张
             List<java.nio.file.Path> all = new ArrayList<>(java.nio.file.Files.list(dir).sorted().toList());
             for (int i = 0; i < all.size() - 10; i++) {
                 java.nio.file.Files.deleteIfExists(all.get(i));
