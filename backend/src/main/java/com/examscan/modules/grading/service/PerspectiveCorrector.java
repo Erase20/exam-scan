@@ -688,7 +688,12 @@ public class PerspectiveCorrector {
             }
             BufferedImage out = new BufferedImage(pageW, pageH, BufferedImage.TYPE_INT_RGB);
             int sw = src.getWidth(), sh = src.getHeight();
-            int[] rowRgb = new int[sw];
+            // 把源图像素一次性读进 int[]：避免 1260 万目标像素 × 4 次 getRGB() 的
+            // 边界检查/方法调用开销（实测透视校正占单卡耗时一半以上）
+            int[] srcPx = new int[sw * sh];
+            for (int y = 0; y < sh; y++) {
+                src.getRGB(0, y, sw, 1, srcPx, y * sw, sw);
+            }
             int[] outRow = new int[pageW];
             for (int y = 0; y < pageH; y++) {
                 for (int x = 0; x < pageW; x++) {
@@ -699,7 +704,7 @@ public class PerspectiveCorrector {
                     }
                     double sx = (inv[0] * x + inv[1] * y + inv[2]) / denom;
                     double sy = (inv[3] * x + inv[4] * y + inv[5]) / denom;
-                    outRow[x] = sampleBilinear(src, sx, sy, rowRgb);
+                    outRow[x] = sampleBilinearFast(srcPx, sw, sh, sx, sy);
                 }
                 out.setRGB(0, y, pageW, 1, outRow, 0, pageW);
             }
@@ -710,9 +715,27 @@ public class PerspectiveCorrector {
         }
     }
 
-    private static int sampleBilinear(BufferedImage src, double sx, double sy, int[] tmp) {
-        int sw = src.getWidth(), sh = src.getHeight();
+    /** 直接从 int[] 取像素的双线性采样，权重用 0~256 整数，全程无浮点乘法 */
+    private static int sampleBilinearFast(int[] px, int sw, int sh, double sx, double sy) {
         if (sx < 0 || sy < 0 || sx >= sw - 1 || sy >= sh - 1) {
+            return 0xFFFFFF;
+        }
+        int x0 = (int) sx, y0 = (int) sy;
+        int fx = (int) ((sx - x0) * 256), fy = (int) ((sy - y0) * 256);
+        int i00 = y0 * sw + x0;
+        int p00 = px[i00], p10 = px[i00 + 1], p01 = px[i00 + sw], p11 = px[i00 + sw + 1];
+        int r00 = (p00 >> 16) & 0xFF, r10 = (p10 >> 16) & 0xFF, r01 = (p01 >> 16) & 0xFF, r11 = (p11 >> 16) & 0xFF;
+        int g00 = (p00 >> 8) & 0xFF, g10 = (p10 >> 8) & 0xFF, g01 = (p01 >> 8) & 0xFF, g11 = (p11 >> 8) & 0xFF;
+        int b00 = p00 & 0xFF, b10 = p10 & 0xFF, b01 = p01 & 0xFF, b11 = p11 & 0xFF;
+        int w00 = (256 - fx) * (256 - fy) >> 8, w10 = fx * (256 - fy) >> 8;
+        int w01 = (256 - fx) * fy >> 8, w11 = 256 - w00 - w10 - w01;
+        return ((r00 * w00 + r10 * w10 + r01 * w01 + r11 * w11) >> 8) << 16
+                | ((g00 * w00 + g10 * w10 + g01 * w01 + g11 * w11) >> 8) << 8
+                | ((b00 * w00 + b10 * w10 + b01 * w01 + b11 * w11) >> 8);
+    }
+
+    private static int sampleBilinear(BufferedImage src, double sx, double sy, int[] tmp) {
+        if (sx < 0 || sy < 0 || sx >= src.getWidth() - 1 || sy >= src.getHeight() - 1) {
             return 0xFFFFFF;
         }
         int x0 = (int) sx, y0 = (int) sy;
