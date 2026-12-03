@@ -560,6 +560,12 @@ public class AnswerSheetService {
             return s == null ? 0L : s;
         }));
 
+        // 试卷题目的选项重排映射：答题卡页必须与试卷卷面同一顺序，
+        // 否则老师按答题卡顺序更正的答案与试卷/判分口径错位
+        Map<Long, PaperItem> itemById = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
+                .eq(PaperItem::getPaperId, sheet.getPaperId())).stream()
+                .collect(Collectors.toMap(PaperItem::getId, i -> i, (a, b) -> a));
+
         List<Map<String, Object>> rows = new ArrayList<>();
         for (Map<String, Object> c : cells) {
             Long qid = asLong(c.get("questionId"));
@@ -567,6 +573,7 @@ public class AnswerSheetService {
                 continue;
             }
             Question q = questionMapper.selectById(qid);
+            PaperItem it = asLong(c.get("paperItemId")) == null ? null : itemById.get(asLong(c.get("paperItemId")));
             Map<String, Object> r = new LinkedHashMap<>();
             r.put("paperItemId", c.get("paperItemId"));
             r.put("questionId", qid);
@@ -577,8 +584,9 @@ public class AnswerSheetService {
             r.put("qType", c.get("qType"));
             r.put("score", c.get("score"));
             r.put("stem", q == null || q.getStem() == null ? "" : q.getStem());
-            r.put("options", q == null ? "" : q.getOptions());
-            r.put("answer", q == null || q.getAnswer() == null ? "" : q.getAnswer());
+            // 选择题按试卷卷面顺序返回选项，答案同步映射到答题卡字母
+            r.put("options", q == null ? "" : sheetOrderedOptions(q, it));
+            r.put("answer", q == null || q.getAnswer() == null ? "" : mapAnswerToSheet(q.getAnswer(), it, q.getQType()));
             rows.add(r);
         }
 
@@ -602,6 +610,12 @@ public class AnswerSheetService {
         }
         AnswerSheet sheet = get(sheetId);
         Map<String, Object> layout = readLayout(sheet.getLayoutJson());
+        // 试卷题目的选项重排映射：老师按答题卡（卷面）顺序输入答案，
+        // 存题库前必须逆映射回原始选项字母——判分时 remapStandardAnswer
+        // 会再把原始答案正向映射回涂点字母，闭环才一致
+        Map<Long, PaperItem> itemByQ = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
+                .eq(PaperItem::getPaperId, sheet.getPaperId())).stream()
+                .collect(Collectors.toMap(PaperItem::getQuestionId, i -> i, (a, b) -> a));
 
         Map<Long, String> answers = new LinkedHashMap<>();
         for (AnswerSetRequest.Item it : req.getItems()) {
@@ -612,17 +626,17 @@ public class AnswerSheetService {
             if (q == null) {
                 continue;
             }
-            String ans = normalizeAnswer(q.getQType(), it.getAnswer());
-            // 答案有变化才写库；变化后自动重判该题关联的全部阅卷记录，
-            // 否则答题详情/错题统计仍是旧答案的判定快照，出现答案不一致
+            PaperItem pi = itemByQ.get(it.getQuestionId());
+            String sheetAns = normalizeAnswer(q.getQType(), it.getAnswer());
             boolean changed = !Objects.equals(
-                    q.getAnswer() == null ? "" : q.getAnswer().trim(),
-                    ans == null ? "" : ans.trim());
+                    mapAnswerToSheet(q.getAnswer() == null ? "" : q.getAnswer(), pi, q.getQType()),
+                    sheetAns);
+            String bankAns = mapSheetAnswerToBank(sheetAns, pi, q.getQType());
             Question upd = new Question();
             upd.setId(q.getId());
-            upd.setAnswer(ans);
+            upd.setAnswer(bankAns);
             questionMapper.updateById(upd);
-            answers.put(q.getId(), ans);
+            answers.put(q.getId(), sheetAns);
             if (changed) {
                 gradingService.regradeQuestion(q.getId());
             }
@@ -671,6 +685,111 @@ public class AnswerSheetService {
             return a;
         }
         return a;
+    }
+
+    /** 解析 optionOrder "[2,0,3,1]"；非法/空返回 null */
+    private static int[] parseOptionOrder(String s) {
+        if (s == null || s.isBlank() || !s.trim().startsWith("[")) {
+            return null;
+        }
+        try {
+            String t = s.trim().substring(1, s.trim().length() - 1);
+            if (t.isBlank()) {
+                return null;
+            }
+            String[] parts = t.split(",");
+            int[] order = new int[parts.length];
+            for (int i = 0; i < parts.length; i++) {
+                order[i] = Integer.parseInt(parts[i].trim());
+                if (order[i] < 0) {
+                    return null;
+                }
+            }
+            return order;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static int orderIndexOf(int[] order, int idx) {
+        for (int i = 0; i < order.length; i++) {
+            if (order[i] == idx) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /**
+     * 按试卷卷面顺序返回选择题选项（optionOrder[i] = 新位置 i 显示的原选项下标），
+     * 字母重编为 A/B/C/D——与试卷 Word 导出（PaperExportService.orderedOptions）完全一致，
+     * 保证「答题卡页看到的顺序 = 试卷卷面顺序」。解析失败原样返回。
+     */
+    public String sheetOrderedOptions(Question q, PaperItem it) {
+        String raw = q == null ? "" : q.getOptions();
+        int[] order = it == null ? null : parseOptionOrder(it.getOptionOrder());
+        if (order == null || raw == null || raw.isBlank()) {
+            return raw == null ? "" : raw;
+        }
+        try {
+            List<Map<String, String>> opts = json.readValue(raw,
+                    new TypeReference<List<Map<String, String>>>() {
+                    });
+            if (opts.isEmpty()) {
+                return raw;
+            }
+            List<Map<String, String>> out = new ArrayList<>();
+            for (int i = 0; i < order.length && i < opts.size(); i++) {
+                if (order[i] >= opts.size()) {
+                    return raw;
+                }
+                Map<String, String> m = new LinkedHashMap<>(opts.get(order[i]));
+                m.put("key", String.valueOf((char) ('A' + i)));
+                out.add(m);
+            }
+            return json.writeValueAsString(out);
+        } catch (Exception e) {
+            return raw;
+        }
+    }
+
+    /** 题库原始答案字母 → 答题卡（卷面顺序）字母，与判分 remapStandardAnswer 同规则 */
+    public static String mapAnswerToSheet(String bankAns, PaperItem it, String qType) {
+        int[] order = it == null ? null : parseOptionOrder(it.getOptionOrder());
+        String ans = bankAns == null ? "" : bankAns.trim();
+        if (order == null || ans.isEmpty() || !"CHOICE".equals(qType)) {
+            return ans;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (char c : ans.toUpperCase(Locale.ROOT).toCharArray()) {
+            int idx = c - 'A';
+            if (idx >= 0 && idx < order.length) {
+                int p = orderIndexOf(order, idx);
+                sb.append(p >= 0 ? (char) ('A' + p) : c);
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    /** 答题卡（卷面顺序）答案字母 → 题库原始字母（mapAnswerToSheet 的逆运算） */
+    public static String mapSheetAnswerToBank(String sheetAns, PaperItem it, String qType) {
+        int[] order = it == null ? null : parseOptionOrder(it.getOptionOrder());
+        String ans = sheetAns == null ? "" : sheetAns.trim();
+        if (order == null || ans.isEmpty() || !"CHOICE".equals(qType)) {
+            return ans;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (char c : ans.toUpperCase(Locale.ROOT).toCharArray()) {
+            int p = c - 'A';
+            if (p >= 0 && p < order.length) {
+                sb.append((char) ('A' + order[p]));
+            } else {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
     }
 
     private Map<String, Object> readLayout(String layoutJson) {
