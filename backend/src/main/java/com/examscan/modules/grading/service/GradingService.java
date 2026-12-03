@@ -151,9 +151,9 @@ public class GradingService {
         List<PaperItem> items = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
                 .eq(PaperItem::getPaperId, paperId).orderByAsc(PaperItem::getSortNo));
         Map<Long, Question> qMap = new HashMap<>();
-        for (PaperItem it : items) {
-            Question q = questionMapper.selectById(it.getQuestionId());
-            if (q != null) {
+        List<Long> qIds = items.stream().map(PaperItem::getQuestionId).filter(Objects::nonNull).distinct().toList();
+        if (!qIds.isEmpty()) {
+            for (Question q : questionMapper.selectList(new LambdaQueryWrapper<Question>().in(Question::getId, qIds))) {
                 qMap.put(q.getId(), q);
             }
         }
@@ -175,7 +175,11 @@ public class GradingService {
         // 信息区布局坐标是首页坐标系，当前页要按页号平移
         boolean ocrReady = ocrClient.isAvailable();
         int infoYOff = pageIndex * pageH;
-        String[] pageStudent = ocrStudentInfo(layout, norm, ocrReady, infoYOff);
+        // 显式合并到已有记录的后续页：考生信息已在首页识别并人工核对过，
+        // 跳过本页信息区 OCR（2~3 次模型推理），多页扫描明显提速且不损信息
+        String[] pageStudent = mergeInto != null
+                ? new String[]{"", "", ""}
+                : ocrStudentInfo(layout, norm, ocrReady, infoYOff);
 
         // 未显式指定合并目标时，按考号/姓名自动归并：同一考生已有多页阅卷记录
         // 且尚未包含本页题目时，把本页明细合并进去，避免同一考生被拆成多条记录
@@ -965,21 +969,28 @@ public class GradingService {
         }
     }
 
-    /** 考号手写 OCR：1~8 位数字都采纳（短学号也能识别）；普通 OCR 识别不出时用增强识别再试一次 */
+    /** 考号手写 OCR：1~8 位数字都采纳（短学号也能识别）；普通与增强识别并行发起，取先出结果的合格值 */
     private String ocrIdRegion(byte[] img) {
         if (img == null || !ocrClient.isAvailable()) {
             return "";
         }
         byte[] scaled = scaleForOcr(img, 1200);
-        try {
-            String text = digitsOnly(flat(String.join("", ocrClient.recognizeText(scaled))));
-            if (text.matches("\\d{1,8}")) {
-                return text;
+        Future<String> best = ocrPool.submit(() -> {
+            try {
+                String t = digitsOnly(flat(ocrClient.recognizeTextBest(scaled)));
+                return t.matches("\\d{1,8}") ? t : "";
+            } catch (Exception e) {
+                return "";
             }
-            text = digitsOnly(flat(ocrClient.recognizeTextBest(scaled)));
-            return text.matches("\\d{1,8}") ? text : "";
-        } catch (Exception e) {
-            return "";
+        });
+        try {
+            String t = digitsOnly(flat(String.join("", ocrClient.recognizeText(scaled))));
+            if (t.matches("\\d{1,8}")) {
+                return t;
+            }
+            return awaitOcr(best);
+        } finally {
+            best.cancel(true);
         }
     }
 

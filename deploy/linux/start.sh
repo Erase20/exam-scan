@@ -59,7 +59,13 @@ if [ -f "$HTTPS_STORE" ]; then
 fi
 
 # ---- 后端 ----
-if is_running "$PID_DIR/backend.pid"; then
+# systemd 托管时统一走 systemctl：nohup 再起一个会与 systemd 的 Restart=always
+# 形成"杀掉→拉起→端口冲突→再杀"的无限循环（实测 6 万次重启、CPU 打满）。
+if systemctl list-unit-files 2>/dev/null | grep -q '^exam-scan\.service'; then
+  echo "[2/2] 启动后端 (systemd 托管, 崩溃自愈) ..."
+  systemctl restart exam-scan
+  rm -f "$PID_DIR/backend.pid"
+elif is_running "$PID_DIR/backend.pid"; then
   echo "[跳过] 后端已在运行 (PID $(cat "$PID_DIR/backend.pid"))"
 else
   echo "[2/2] 启动后端 ($BACKEND_PORT) ..."
