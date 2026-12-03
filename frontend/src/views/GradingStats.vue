@@ -492,6 +492,45 @@ const pickedWrong = ref([])
 const stemMap = ref({})   // paperItemId -> 题干，答卷详情弹窗显示题干用
 const wqInfoMap = ref({}) // paperItemId -> 题目信息（题干/答案/解析/难度），错题详情弹窗用
 
+/** 解析 optionOrder "[2,0,3,1]"；非法返回 null */
+function parseOptionOrder(raw) {
+  if (!raw || typeof raw !== 'string' || !raw.trim().startsWith('[')) return null
+  try {
+    const parts = raw.trim().slice(1, -1).split(',').map(s => Number(s.trim()))
+    if (parts.some(n => !Number.isInteger(n) || n < 0)) return null
+    return parts
+  } catch (e) { return null }
+}
+
+/** 选项按试卷卷面顺序返回（与 Word 导出/答题卡涂点同口径），字母重编 A/B/C/D */
+function sheetOptions(rawOptions, optionOrder) {
+  let opts = []
+  try { opts = JSON.parse(rawOptions || '[]') || [] } catch (e) { opts = [] }
+  opts = opts.filter(o => o && o.content)
+  const order = parseOptionOrder(optionOrder)
+  if (!order) return opts
+  const out = []
+  for (let i = 0; i < order.length && i < opts.length; i++) {
+    const idx = order[i]
+    if (idx >= opts.length) return opts
+    out.push({ ...opts[idx], key: String.fromCharCode(65 + i) })
+  }
+  return out
+}
+
+/** 题库原始答案 → 试卷卷面字母（与判分 remapStandardAnswer 同规则，多选逐字母映射） */
+function sheetAnswer(answer, optionOrder, qType) {
+  const a = String(answer || '').trim()
+  const order = parseOptionOrder(optionOrder)
+  if (!order || qType !== 'CHOICE' || !a) return a
+  return a.toUpperCase().split('').map(c => {
+    const idx = c.charCodeAt(0) - 65
+    if (idx < 0 || idx >= order.length) return c
+    const p = order.indexOf(idx)
+    return p >= 0 ? String.fromCharCode(65 + p) : c
+  }).join('')
+}
+
 /** 聚合本场考试每题的失分人数与出错率（后端按出错率降序返回），同时加载题目信息映射 */
 async function loadWrongQuestions() {
   pickedWrong.value = []
@@ -514,14 +553,13 @@ async function loadWrongQuestions() {
   const infos = {}
   for (const r of d?.items || []) {
     stems[r.item.id] = String(r.question?.stem || '').replace(/\s+/g, ' ').slice(0, 220)
-    let opts = []
-    try { opts = JSON.parse(r.question?.options || '[]') || [] } catch (e) { opts = [] }
     infos[r.item.id] = {
       stem: String(r.question?.stem || '').trim(),
-      answer: r.question?.answer || '',
+      // 选项与答案统一按试卷卷面顺序（optionOrder），否则与 Word 试卷/答题卡涂点对不上
+      answer: sheetAnswer(r.question?.answer, r.item?.optionOrder, r.question?.qType),
       analysis: r.question?.analysis || '',
       difficulty: r.question?.difficulty || null,
-      options: opts.filter(o => o && o.content),
+      options: sheetOptions(r.question?.options, r.item?.optionOrder),
     }
   }
   stemMap.value = stems
