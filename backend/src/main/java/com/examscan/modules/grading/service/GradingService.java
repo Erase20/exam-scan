@@ -716,7 +716,7 @@ public class GradingService {
         // 原图对错标记：校正整图 URL + 每题在整卡上的位置（与校正图同坐标系）
         if (normImageExists(gs.getId())) {
             out.put("normImage", "/api/grading/" + gs.getId() + "/norm");
-            Map<String, Object> marks = layoutMarks(gs.getSheetId());
+            Map<String, Object> marks = layoutMarks(gs.getSheetId(), gs.getPaperId());
             out.put("pageWidth", marks.get("pageWidth"));
             out.put("pageHeight", marks.get("pageHeight"));
             out.put("cells", marks.get("cells"));
@@ -1660,7 +1660,10 @@ public class GradingService {
             if (img == null) {
                 throw new BizException("原图读取失败");
             }
-            AnswerSheet sheet = sheetMapper.selectById(gs.getSheetId());
+            AnswerSheet sheet = sheetMapper.selectAnyById(gs.getSheetId());
+            if (sheet == null && gs.getPaperId() != null) {
+                sheet = sheetMapper.selectLatestAnyByPaper(gs.getPaperId());
+            }
             if (sheet == null || sheet.getLayoutJson() == null) {
                 throw new BizException("答题卡模板布局缺失，无法生成校正图");
             }
@@ -1693,14 +1696,20 @@ public class GradingService {
      * 从答题卡布局中提取每题作答区在整卡上的位置（300dpi 像素坐标），
      * 供前端把对错标记按比例叠加到校正整图上。
      */
-    private Map<String, Object> layoutMarks(Long sheetId) {
+    private Map<String, Object> layoutMarks(Long sheetId, Long paperId) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("pageWidth", 2480);
         out.put("pageHeight", 3508);
         List<Map<String, Object>> cells = new ArrayList<>();
         if (sheetId != null) {
             try {
-                AnswerSheet sheet = sheetMapper.selectById(sheetId);
+                // 旧阅卷记录关联的答题卡常被"重新生成"逻辑删除；selectById 会被
+                // 逻辑删除过滤掉，导致 cells 为空、原图上一个标记都不显示。
+                // 这里用含已删除记录的查询，拿原模板布局；彻底缺失时回退同试卷最新模板。
+                AnswerSheet sheet = sheetMapper.selectAnyById(sheetId);
+                if (sheet == null && paperId != null) {
+                    sheet = sheetMapper.selectLatestAnyByPaper(paperId);
+                }
                 if (sheet != null && sheet.getLayoutJson() != null) {
                     Map<?, ?> layout = json.readValue(sheet.getLayoutJson(), Map.class);
                     out.put("pageWidth", num(layout.get("pageWidth"), 2480));
