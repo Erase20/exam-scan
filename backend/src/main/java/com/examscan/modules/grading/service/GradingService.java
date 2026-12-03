@@ -969,28 +969,21 @@ public class GradingService {
         }
     }
 
-    /** 考号手写 OCR：1~8 位数字都采纳（短学号也能识别）；普通与增强识别并行发起，取先出结果的合格值 */
+    /** 考号手写 OCR：1~8 位数字都采纳（短学号也能识别）；普通识别失败才用增强识别兜底 */
     private String ocrIdRegion(byte[] img) {
         if (img == null || !ocrClient.isAvailable()) {
             return "";
         }
         byte[] scaled = scaleForOcr(img, 1200);
-        Future<String> best = ocrPool.submit(() -> {
-            try {
-                String t = digitsOnly(flat(ocrClient.recognizeTextBest(scaled)));
-                return t.matches("\\d{1,8}") ? t : "";
-            } catch (Exception e) {
-                return "";
-            }
-        });
         try {
-            String t = digitsOnly(flat(String.join("", ocrClient.recognizeText(scaled))));
-            if (t.matches("\\d{1,8}")) {
-                return t;
+            String text = digitsOnly(flat(String.join("", ocrClient.recognizeText(scaled))));
+            if (text.matches("\\d{1,8}")) {
+                return text;
             }
-            return awaitOcr(best);
-        } finally {
-            best.cancel(true);
+            text = digitsOnly(flat(ocrClient.recognizeTextBest(scaled)));
+            return text.matches("\\d{1,8}") ? text : "";
+        } catch (Exception e) {
+            return "";
         }
     }
 
