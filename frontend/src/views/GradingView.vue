@@ -302,18 +302,20 @@
       </el-table>
     </div>
 
-    <!-- 原图对错标记：校正整图上叠加失分题红色框 -->
+    <!-- 原图对错标记：校正整图上叠加每题判定（对=绿勾，错/空/部分分=红框，待判=橙框） -->
     <el-dialog v-model="markVisible" width="86%" top="2vh" :title="markData ? `答题卡对错标记：${markData.name}` : '答题卡对错标记'">
       <div v-loading="markLoading" class="mark-wrap">
         <template v-if="markData">
           <div class="mark-img-box">
             <img :src="markData.normImage" class="mark-img" alt="答题卡">
-            <div v-for="(m, i) in markMarks" :key="i" class="mark-box" :class="{ 'mark-warn': m.warn }"
+            <div v-for="(m, i) in markMarks" :key="i" class="mark-box"
+                 :class="{ 'mark-warn': m.warn, 'mark-ok': m.ok }"
                  :style="{ left: m.left + '%', top: m.top + '%', width: m.width + '%', height: m.height + '%' }">
               <span class="mark-tag">{{ m.text }}</span>
             </div>
           </div>
           <div class="mark-legend">
+            <span class="mark-legend-item"><i class="mark-dot ok" /> 答对</span>
             <span class="mark-legend-item"><i class="mark-dot wrong" /> 失分（错/空白/多涂/部分分）</span>
             <span class="mark-legend-item"><i class="mark-dot warn" /> 待人工给分的主观题</span>
             <span style="color:#909399;font-size:12px">共 {{ markMarks.length }} 处标记；改分保存后重新点开即为最新状态</span>
@@ -397,15 +399,17 @@ const markData = ref(null)    // { normImage, pageWidth, pageHeight, cells, verd
 const markMarks = computed(() => {
   const d = markData.value
   if (!d) return []
-  const texts = { WRONG: '错', BLANK: '空', MULTI: '多涂', MANUAL: '待判', PART: '部分分' }
+  const texts = { CORRECT: '✓', DONE: '✓', WRONG: '错', BLANK: '空', MULTI: '多涂', MANUAL: '待判', PART: '部分分' }
   const out = []
   for (const c of d.cells || []) {
     const v = d.verdictMap[c.paperItemId]
-    if (!v || v === 'CORRECT' || v === 'DONE') continue
+    if (!v) continue   // 明细缺该题（旧记录）不画框
+    const ok = v === 'CORRECT' || v === 'DONE'
     const bx = c.box || {}
     out.push({
       qNo: c.qNo,
       text: texts[v] || v,
+      ok,
       warn: v === 'MANUAL',
       left: ((bx.x || 0) / d.pageWidth) * 100,
       top: ((bx.y || 0) / d.pageHeight) * 100,
@@ -951,15 +955,18 @@ onBeforeUnmount(() => {
   border-radius: 3px; pointer-events: none;
 }
 .mark-box.mark-warn { border-color: #E6A23C; background: rgba(230, 162, 60, .12); }
+.mark-box.mark-ok { border-color: #67C23A; border-width: 1px; background: rgba(103, 194, 58, .06); }
 .mark-tag {
   position: absolute; top: 0; left: 0; transform: translateY(-100%);
   background: #F56C6C; color: #fff; font-size: 12px; line-height: 1;
   padding: 3px 6px; border-radius: 3px 3px 0 0; font-weight: 600;
 }
 .mark-box.mark-warn .mark-tag { background: #E6A23C; }
-.mark-legend { margin-top: 10px; display: flex; gap: 18px; align-items: center; font-size: 13px; }
+.mark-box.mark-ok .mark-tag { background: #67C23A; }
+.mark-legend { margin-top: 10px; display: flex; gap: 18px; align-items: center; font-size: 13px; flex-wrap: wrap; }
 .mark-legend-item { display: inline-flex; align-items: center; gap: 5px; }
 .mark-dot { width: 12px; height: 12px; border-radius: 3px; display: inline-block; }
+.mark-dot.ok { background: rgba(103, 194, 58, .2); border: 2px solid #67C23A; }
 .mark-dot.wrong { background: rgba(245, 108, 108, .3); border: 2px solid #F56C6C; }
 .mark-dot.warn { background: rgba(230, 162, 60, .3); border: 2px solid #E6A23C; }
 .hint-ocr-title { font-weight: 600; color: #303133; margin-bottom: 4px; }
