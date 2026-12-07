@@ -13,6 +13,11 @@
         <span class="m-entry-t">拍照阅卷</span>
         <span class="m-entry-s">拍答题卡，自动判分出结果</span>
       </router-link>
+      <router-link to="/m/review" class="m-entry">
+        <span class="m-entry-icon">✍️</span>
+        <span class="m-entry-t">快速打分</span>
+        <span class="m-entry-s">看答案逐个学生改分</span>
+      </router-link>
       <router-link to="/m/scan" class="m-entry">
         <span class="m-entry-icon">🧾</span>
         <span class="m-entry-t">拍照传卷</span>

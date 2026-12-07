@@ -17,6 +17,7 @@ const router = createRouter({
     // 手机端专属页面：无侧栏独立布局
     { path: '/m', component: () => import('../views/MobileHome.vue'), meta: { plain: true } },
     { path: '/m/grade', component: () => import('../views/MobileGrade.vue'), meta: { plain: true } },
+    { path: '/m/review', component: () => import('../views/MobileReview.vue'), meta: { plain: true } },
     { path: '/m/scan', component: () => import('../views/MobileScan.vue'), meta: { plain: true } },
   ],
 })
