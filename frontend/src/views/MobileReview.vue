@@ -11,12 +11,20 @@
       <select v-model="paperId" class="rv-select" @change="onPaperChange">
         <option v-for="p in papers" :key="p.id" :value="p.id">{{ p.title }}</option>
       </select>
-      <label>显示</label>
+      <label>班级</label>
+      <select v-model="classFilter" class="rv-select rv-select-sm" @change="applyFilter">
+        <option value="all">全部班级</option>
+        <option v-for="c in classOpts" :key="c" :value="c">{{ c }}</option>
+      </select>
+      <label>状态</label>
       <select v-model="filter" class="rv-select rv-select-sm" @change="applyFilter">
         <option value="all">全部</option>
         <option value="pending">未确认</option>
         <option value="confirmed">已确认</option>
       </select>
+      <label>学生</label>
+      <input v-model="studentKey" class="rv-select" type="search" placeholder="考号 / 姓名 搜索"
+             @input="applyFilter" />
     </div>
 
     <div v-if="loading" class="rv-loading">加载中…</div>
@@ -123,10 +131,21 @@ const papers = ref([])
 const paperId = ref(route.query.paperId ? Number(route.query.paperId) : null)
 const allRows = ref([])
 const filter = ref('all')
+const classFilter = ref('all')
+const studentKey = ref('')
+// 班级选项：从当前试卷的阅卷记录中提取，自然排序
+const classOpts = computed(() => [...new Set(allRows.value.map(r => String(r.className || '').trim()).filter(Boolean))]
+  .sort((a, b) => a.localeCompare(b, 'zh')))
 const list = computed(() => {
-  if (filter.value === 'pending') return allRows.value.filter(r => r.status !== 'CONFIRMED')
-  if (filter.value === 'confirmed') return allRows.value.filter(r => r.status === 'CONFIRMED')
-  return allRows.value.slice()
+  const key = studentKey.value.trim().toLowerCase()
+  return allRows.value.filter(r => {
+    if (classFilter.value !== 'all' && String(r.className || '').trim() !== classFilter.value) return false
+    if (filter.value === 'pending' && r.status === 'CONFIRMED') return false
+    if (filter.value === 'confirmed' && r.status !== 'CONFIRMED') return false
+    if (key && !String(r.studentNo || '').toLowerCase().includes(key)
+      && !String(r.studentName || '').toLowerCase().includes(key)) return false
+    return true
+  })
 })
 const index = ref(0)
 const row = computed(() => list.value[index.value] || {})
