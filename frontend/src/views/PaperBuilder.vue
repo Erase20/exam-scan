@@ -175,7 +175,7 @@
                 <el-button size="small" @click="sortByType">按题型整理</el-button>
                 <el-button size="small" type="success" :loading="cBuilding" @click="customBuild">③ 生成试卷</el-button>
                 <div style="margin-top:8px;font-size:12px;color:#909399">
-                  生成时同一题型会集中为一个大题，大题顺序为：选择 → 填空 → 判断 → 计算 → 解答 → 作图 → 实验
+                  生成时同一题型会集中为一个大题，大题顺序为：填空 → 判断 → 选择 → 解答 → 实验 → 作图 → 计算 → 其他
                 </div>
               </div>
             </div>
@@ -285,10 +285,11 @@ const imgList = p => (p || '').split(',').map(s => s.trim()).filter(Boolean)
 // ---------- 自动组卷 ----------
 const cfg = ref({
   title: '', subject: '科学', grade: '六年级', duration: 90, targetScore: 100,
+  // 默认按标准大题顺序：填空 → 判断 → 选择 → 解答
   sections: [
-    { qType: 'CHOICE', sectionName: '单项选择题', count: 5, scorePerQuestion: 4 },
     { qType: 'FILL', sectionName: '填空题', count: 5, scorePerQuestion: 3 },
-    { qType: 'CALC', sectionName: '计算题', count: 3, scorePerQuestion: 8 },
+    { qType: 'JUDGE', sectionName: '判断题', count: 5, scorePerQuestion: 2 },
+    { qType: 'CHOICE', sectionName: '单项选择题', count: 5, scorePerQuestion: 4 },
     { qType: 'ANSWER', sectionName: '解答题', count: 3, scorePerQuestion: 9 },
   ],
 })

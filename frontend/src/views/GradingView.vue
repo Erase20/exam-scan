@@ -206,6 +206,14 @@
       <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px">
         <el-input v-model="recFilter.no" placeholder="筛选考号" clearable style="width:150px" size="small" />
         <el-input v-model="recFilter.name" placeholder="筛选姓名" clearable style="width:130px" size="small" />
+        <el-select v-model="recSort" size="small" style="width:130px" placeholder="排序">
+          <el-option label="按考号↑" value="noAsc" />
+          <el-option label="按考号↓" value="noDesc" />
+          <el-option label="按姓名↑" value="nameAsc" />
+          <el-option label="按总分↓" value="scoreDesc" />
+          <el-option label="按时间↓" value="timeDesc" />
+          <el-option label="按ID↓" value="idDesc" />
+        </el-select>
         <el-select v-model="recFilter.className" placeholder="按班级筛选" clearable filterable allow-create
                    style="width:150px" size="small">
           <el-option v-for="c in recClassOptions" :key="c" :label="c" :value="c" />
@@ -353,15 +361,44 @@ const grading = ref(false); const result = ref(null); const records = ref([])
 
 // ---------- 阅卷记录筛选（考号/姓名/班级） ----------
 const recFilter = reactive({ no: '', name: '', className: '' })
+// 默认按考号升序：纯数字考号按数值排（2 排在 10 前），非数字按文本排，空号排最后
+const recSort = ref(localStorage.getItem('examRecSort') || 'noAsc')
+const saveRecSort = () => localStorage.setItem('examRecSort', recSort.value)
+watch(recSort, saveRecSort)
+function noKey(r) {
+  const s = String(r.studentNo || '').trim()
+  return /^\d+$/.test(s) ? Number(s) : s
+}
+function compareNo(a, b, desc) {
+  const ka = noKey(a), kb = noKey(b)
+  if (!String(a.studentNo || '').trim()) return 1
+  if (!String(b.studentNo || '').trim()) return -1
+  let c = ka === kb ? 0 : (ka > kb ? 1 : -1)
+  return desc ? -c : c
+}
 const filteredRecords = computed(() => {
   const no = recFilter.no.trim().toLowerCase()
   const nm = recFilter.name.trim().toLowerCase()
   const cls = recFilter.className.trim().toLowerCase()
-  return (records.value || []).filter(r =>
+  const rows = (records.value || []).filter(r =>
     (!no || String(r.studentNo || '').toLowerCase().includes(no)) &&
     (!nm || String(r.studentName || '').toLowerCase().includes(nm)) &&
     (!cls || String(r.className || '').toLowerCase().includes(cls))
   )
+  const mode = recSort.value
+  if (mode === 'noAsc' || mode === 'noDesc') {
+    return rows.slice().sort((a, b) => compareNo(a, b, mode === 'noDesc'))
+  }
+  if (mode === 'nameAsc') {
+    return rows.slice().sort((a, b) => String(a.studentName || 'zzzz').localeCompare(String(b.studentName || 'zzzz'), 'zh'))
+  }
+  if (mode === 'scoreDesc') {
+    return rows.slice().sort((a, b) => Number(b.totalScore || 0) - Number(a.totalScore || 0) || compareNo(a, b, false))
+  }
+  if (mode === 'timeDesc') {
+    return rows.slice().sort((a, b) => String(b.createTime || '').localeCompare(String(a.createTime || '')))
+  }
+  return rows.slice().sort((a, b) => Number(b.id || 0) - Number(a.id || 0))
 })
 const recClassOptions = computed(() => {
   const set = new Set((records.value || []).map(r => r.className).filter(c => c && c !== '待确认'))

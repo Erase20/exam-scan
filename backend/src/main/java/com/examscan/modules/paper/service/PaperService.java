@@ -142,6 +142,9 @@ public class PaperService {
         for (PaperItem it : itemsOf(b.getId())) {
             copyItem(p.getId(), it, maxSec);
         }
+        // 合并后的题目按标准题型重新归类排序：填空→判断→选择→解答…，
+        // 大题号/大题名/题号一并重编；否则 A 卷填空与 B 卷选择会混在同一大题里
+        reorderPaper(p.getId());
         recalcTotal(p.getId());
         return paperMapper.selectById(p.getId());
     }
@@ -926,8 +929,14 @@ public class PaperService {
         int sectionNo = 0;
         for (int order : orders) {
             sectionNo++;
+            // 用组内首题的题型取标准大题名（同题型归一组，组名一致）
+            String qType = byOrder.get(order).get(0).getQType();
+            String sectionName = QuestionType.labelOf(qType);
+            int sortNo = 0;
             for (PaperItem it : byOrder.get(order)) {
                 it.setSectionNo(sectionNo);
+                it.setSectionName(sectionName);
+                it.setSortNo(++sortNo);
                 itemMapper.updateById(it);
             }
         }
