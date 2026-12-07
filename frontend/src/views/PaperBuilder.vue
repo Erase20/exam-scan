@@ -193,7 +193,7 @@
           <el-option v-for="f in folders" :key="f.id" :label="`📁 ${f.name}`" :value="f.id" />
         </el-select>
         <el-button size="small" @click="addFolder">＋ 新建文件夹</el-button>
-        <el-button size="small" type="danger" plain :disabled="typeof curFolder !== 'number'" @click="delFolder">
+        <el-button size="small" type="danger" plain :disabled="!currentFolder" @click="delFolder">
           删除当前文件夹
         </el-button>
         <el-dropdown @command="assignTo">
@@ -433,10 +433,12 @@ async function loadPapers() {
 
 // ---------------- 试卷文件夹分类 ----------------
 const folders = ref([])
-const curFolder = ref('all')   // 'all'=全部 | 'none'=未分类 | 文件夹id
+const curFolder = ref('all')   // 'all'=全部 | 'none'=未分类 | 文件夹id（后端返回的是字符串，兼容数字）
+// 只有当前选中的是真实文件夹时才允许删除；后端 id 为字符串，不能按 typeof number 判断
+const currentFolder = computed(() => folders.value.find(f => String(f.id) === String(curFolder.value)) || null)
 const filteredPapers = computed(() => papers.value.filter(p =>
   curFolder.value === 'all' ||
-  (curFolder.value === 'none' ? p.folderId == null : p.folderId === curFolder.value)
+  (curFolder.value === 'none' ? p.folderId == null : String(p.folderId) === String(curFolder.value))
 ))
 
 async function loadFolders() {
@@ -458,7 +460,7 @@ async function addFolder() {
 }
 
 async function delFolder() {
-  const f = folders.value.find(x => x.id === curFolder.value)
+  const f = currentFolder.value
   if (!f) return
   try {
     await ElMessageBox.confirm(`删除文件夹「${f.name}」？其中的试卷将回到未分类（试卷本身不删除）`, '提示', { type: 'warning' })
