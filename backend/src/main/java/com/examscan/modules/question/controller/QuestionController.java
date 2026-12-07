@@ -5,6 +5,7 @@ import com.examscan.common.BizException;
 import com.examscan.common.R;
 import com.examscan.modules.grading.service.GradingService;
 import com.examscan.modules.question.dto.QuestionQuery;
+import com.examscan.modules.question.service.QuestionDedupService;
 import com.examscan.modules.question.entity.Question;
 import com.examscan.modules.question.mapper.QuestionMapper;
 import com.examscan.modules.question.service.QuestionExportService;
@@ -17,6 +18,7 @@ import org.springframework.web.bind.annotation.*;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Set;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
@@ -32,6 +34,7 @@ public class QuestionController {
     private final QuestionExportService exportService;
     private final QuestionMapper questionMapper;
     private final GradingService gradingService;
+    private final QuestionDedupService dedupService;
 
     /** 搜题：条件 + 关键词分页 */
     @PostMapping("/search")
@@ -142,6 +145,18 @@ public class QuestionController {
             questionMapper.deleteByIds(ids);
         }
         return R.ok();
+    }
+
+    /** 题库去重预览：按题干+选项分组，返回重复组及保留建议（不改动数据） */
+    @GetMapping("/dedup-preview")
+    public R<Map<String, Object>> dedupPreview() {
+        return R.ok(dedupService.preview());
+    }
+
+    /** 执行去重：可只传要处理的组的 keepId 集合；空集合表示全部重复组 */
+    @PostMapping("/dedupe")
+    public R<Map<String, Object>> dedupe(@RequestBody(required = false) Set<Long> keepIds) {
+        return R.ok(dedupService.dedupe(keepIds));
     }
 
     /** 清空确认页：预览将被删除的数据量 */

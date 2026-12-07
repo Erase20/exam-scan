@@ -38,6 +38,7 @@
           <el-button type="primary" @click="load">搜索</el-button>
           <el-button type="success" @click="startCreate">+ 手动新增题目</el-button>
           <el-button @click="simText = !simText">相似题搜题</el-button>
+          <el-button type="warning" plain @click="openDedup">查找重复题</el-button>
           <el-popconfirm
             :title="`确认删除选中的 ${selection.length} 道题？删除后将从题库移除`"
             width="240"
@@ -160,6 +161,51 @@
         <el-button @click="clearDlg = false">取消</el-button>
         <el-button type="danger" :loading="clearLoading" :disabled="!canClear" @click="doClear">
           {{ canClear ? '确认清空' : '请输入 CLEAR 并勾选确认' }}
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 题库去重 -->
+    <el-dialog v-model="dedupDlg" title="查找并去除重复题" width="860px" :close-on-click-modal="false" append-to-body>
+      <div v-loading="dedupLoading">
+        <el-alert type="info" :closable="false" show-icon style="margin-bottom:10px"
+                  title="按题干与选项内容判重（忽略标点、空白与选项顺序）；保留被试卷引用最多的题，重复题的试卷引用自动改指向保留题。" />
+        <template v-if="dedupInfo">
+          <div style="margin-bottom:10px;font-size:14px">
+            共 {{ dedupInfo.totalQuestions }} 道题，发现 <b style="color:#E6A23C">{{ dedupInfo.groupCount }}</b> 组重复，
+            可去除 <b style="color:#F56C6C">{{ dedupInfo.dupCount }}</b> 道重复题。
+          </div>
+          <div v-if="!dedupInfo.groupCount" style="text-align:center;padding:30px;color:#67C23A">
+            未发现重复题，题库很干净。
+          </div>
+          <div v-else style="max-height:52vh;overflow:auto">
+            <div v-for="(g, gi) in dedupInfo.groups" :key="g.fingerprint" class="dedup-group">
+              <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
+                <el-checkbox v-model="dedupSelected[gi]" style="margin-right:0">处理</el-checkbox>
+                <b>第 {{ gi + 1 }} 组（{{ g.count }} 道）</b>
+                <span style="color:#909399;font-size:12px">保留 ID {{ g.keepId }}</span>
+              </div>
+              <div v-for="x in g.questions" :key="x.id" class="dedup-row"
+                   :style="x.keep ? 'background:#f0f9eb' : ''">
+                <el-tag :type="x.keep ? 'success' : 'danger'" size="small" style="margin-right:8px">
+                  {{ x.keep ? '保留' : '删除' }}
+                </el-tag>
+                <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" :title="x.stem">
+                  #{{ x.id }} {{ x.stem }}
+                </span>
+                <el-tag size="small" type="info" style="margin-left:6px">答案 {{ x.answer || '—' }}</el-tag>
+                <el-tag size="small" type="warning" style="margin-left:6px">引用 {{ x.refs }}</el-tag>
+              </div>
+            </div>
+          </div>
+        </template>
+      </div>
+      <template #footer>
+        <el-button @click="dedupDlg = false">取消</el-button>
+        <el-button @click="openDedup" :loading="dedupLoading">重新扫描</el-button>
+        <el-button type="danger" :loading="dedupDeleting" :disabled="!dedupInfo || !dedupInfo.groupCount || !dedupSelected.some(Boolean)"
+                   @click="doDedup">
+          去除选中的重复题
         </el-button>
       </template>
     </el-dialog>
@@ -737,6 +783,42 @@ async function exportBank(onlySelected) {
 }
 
 // ---------- 清空题库 ----------
+// ---------- 题库去重 ----------
+const dedupDlg = ref(false); const dedupInfo = ref(null); const dedupSelected = ref([])
+const dedupLoading = ref(false); const dedupDeleting = ref(false)
+async function openDedup() {
+  dedupDlg.value = true
+  dedupLoading.value = true
+  try {
+    dedupInfo.value = await http.get('/question/dedup-preview')
+    dedupSelected.value = (dedupInfo.value?.groups || []).map(() => true)
+  } catch (e) {
+    ElMessage.error('扫描重复题失败：' + (e?.message || e))
+  } finally {
+    dedupLoading.value = false
+  }
+}
+async function doDedup() {
+  const groups = dedupInfo.value?.groups || []
+  const keepIds = groups.filter((_, i) => dedupSelected.value[i]).map(g => g.keepId)
+  if (!keepIds.length) return
+  await ElMessageBox.confirm(
+    `将去除所选 ${keepIds.length} 组中的重复题，重复的试卷引用自动改指向保留题。此操作不可恢复，确认继续？`,
+    '确认去重', { type: 'warning' }
+  )
+  dedupDeleting.value = true
+  try {
+    const r = await http.post('/question/dedupe', keepIds)
+    ElMessage.success(`已删除 ${r.deleted} 道重复题，重定向 ${r.redirected} 条试卷引用，移除 ${r.removedRefs} 条同卷重复引用`)
+    dedupDlg.value = false
+    await load()
+  } catch (e) {
+    ElMessage.error('去重失败：' + (e?.message || e))
+  } finally {
+    dedupDeleting.value = false
+  }
+}
+
 const clearDlg = ref(false); const clearInfo = ref(null)
 const clearScope = ref('all'); const clearWord = ref(''); const clearAware = ref(false); const clearLoading = ref(false)
 const canClear = computed(() => clearWord.value.trim().toUpperCase() === 'CLEAR' && clearAware.value)
@@ -774,6 +856,8 @@ onMounted(async () => {
 </script>
 
 <style scoped>
+.dedup-group { border: 1px solid #ebeef5; border-radius: 6px; padding: 10px; margin-bottom: 10px; }
+.dedup-row { display: flex; align-items: center; padding: 5px 6px; border-radius: 3px; font-size: 13px; }
 .sim-item { padding: 6px 0; border-bottom: 1px dashed #eee; font-size: 13px; }
 .img-list { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
 .img-item { display: flex; flex-direction: column; align-items: center; }
