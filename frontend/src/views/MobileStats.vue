@@ -152,7 +152,7 @@ onMounted(async () => {
 .st-kpi b { font-size: 18px; color: #409eff; }
 .st-card-head { font-weight: 600; font-size: 14px; margin-bottom: 10px; }
 .st-sub { float: right; font-size: 12px; color: #909399; font-weight: 400; }
-.st-chart-scroll { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.st-chart-scroll { overflow-x: auto; overflow-y: hidden; -webkit-overflow-scrolling: touch; }
 .st-chart-inner { height: 260px; }
 .st-tip { font-size: 11px; color: #a8abb2; margin-top: 8px; }
 .st-row { display: flex; align-items: center; gap: 8px; padding: 9px 2px; border-bottom: 1px dashed #f0f0f0; font-size: 14px; }
