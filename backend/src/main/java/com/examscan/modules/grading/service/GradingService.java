@@ -178,10 +178,20 @@ public class GradingService {
         // 显式合并到已有记录的后续页：考生信息已在首页识别并人工核对过，
         // 跳过本页信息区 OCR（2~3 次模型推理），多页扫描明显提速且不损信息
         long tInfoStart = System.currentTimeMillis();
-        String[] pageStudent = mergeInto != null
-                ? new String[]{"", "", ""}
-                : ocrStudentInfo(layout, norm, ocrReady, infoYOff);
-        log.info("阅卷计时 paperId={} 信息区OCR {}ms", paperId, System.currentTimeMillis() - tInfoStart);
+        String[] pageStudent;
+        // 涂卡考号（4 位涂点，纯像素统计毫秒级）先用起来：
+        // 命中 4~8 位完整考号时无需再花 3~23 秒跑手写 OCR，直接省掉整个 OCR 阶段；
+        // 未命中才回退到手写 OCR（姓名/班级恒为空串，由考号查考生库回填）。
+        String bubbleNo = layoutStudentNo(layout, norm);
+        if (bubbleNo != null && bubbleNo.matches("\\d{4,8}")) {
+            pageStudent = new String[]{bubbleNo, "", ""};
+        } else {
+            pageStudent = mergeInto != null
+                    ? new String[]{"", "", ""}
+                    : ocrStudentInfo(layout, norm, ocrReady, infoYOff);
+        }
+        log.info("阅卷计时 paperId={} 考生识别 {}ms（涂卡{}）", paperId,
+                System.currentTimeMillis() - tInfoStart, bubbleNo != null ? bubbleNo : "未命中");
 
         // 未显式指定合并目标时，按考号/姓名自动归并：同一考生已有多页阅卷记录
         // 且尚未包含本页题目时，把本页明细合并进去，避免同一考生被拆成多条记录
@@ -400,7 +410,6 @@ public class GradingService {
         gs.setPaperId(paperId);
         // 考生识别：以考号涂卡区为准（4 位涂点，完整数字才采用），否则以手写 OCR 为准；
         // 涂卡/OCR 结果均会与考生库核对，命中即以库内姓名/班级为准
-        String bubbleNo = layoutStudentNo(layout, norm);
         gs.setStudentNo(bubbleNo != null && bubbleNo.matches("\\d{4,8}") ? bubbleNo
                 : (pageStudent[0] == null ? "" : pageStudent[0]));
         gs.setStudentName(pageStudent[1] == null || pageStudent[1].isBlank() ? "待确认" : pageStudent[1]);

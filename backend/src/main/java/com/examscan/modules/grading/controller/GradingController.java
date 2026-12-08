@@ -3,6 +3,7 @@ package com.examscan.modules.grading.controller;
 import com.examscan.common.R;
 import com.examscan.modules.grading.entity.GradeSheet;
 import com.examscan.modules.grading.service.GradeStatsService;
+import com.examscan.modules.grading.service.GradeTaskService;
 import com.examscan.modules.grading.service.GradingService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
@@ -21,6 +22,30 @@ public class GradingController {
 
     private final GradingService service;
     private final GradeStatsService statsService;
+    private final GradeTaskService taskService;
+
+    /** 异步提交阅卷：上传即返回 taskId（不等待识别），后台串行处理，前端轮询 /task/{id} 取结果 */
+    @PostMapping(value = "/grade-async", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public R<Map<String, Object>> gradeAsync(@RequestPart("file") MultipartFile file,
+                                              @RequestParam Long paperId,
+                                              @RequestParam(required = false) Long sheetId,
+                                              @RequestParam(required = false) Long mergeInto,
+                                              @RequestParam(required = false) Integer pageIndex,
+                                              @RequestParam(required = false, defaultValue = "ocr") String mode) throws IOException {
+        return R.ok(taskService.submit(file.getBytes(), paperId, sheetId, mergeInto, pageIndex, mode));
+    }
+
+    /** 查询异步阅卷任务状态 */
+    @GetMapping("/task/{taskId}")
+    public R<Map<String, Object>> taskStatus(@PathVariable String taskId) {
+        return R.ok(taskService.status(taskId));
+    }
+
+    /** 异步任务列表 */
+    @GetMapping("/tasks")
+    public R<List<Map<String, Object>>> tasks() {
+        return R.ok(taskService.list());
+    }
 
     /** 上传答题卡扫描件并自动阅卷 */
     @PostMapping(value = "/grade", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
