@@ -18,6 +18,11 @@
         <span class="m-entry-t">快速打分</span>
         <span class="m-entry-s">看答案逐个学生改分</span>
       </router-link>
+      <router-link to="/m/stats" class="m-entry">
+        <span class="m-entry-icon">📊</span>
+        <span class="m-entry-t">数据观察</span>
+        <span class="m-entry-s">按班级场次看学生分值分布</span>
+      </router-link>
       <router-link to="/m/scan" class="m-entry">
         <span class="m-entry-icon">🧾</span>
         <span class="m-entry-t">拍照传卷</span>

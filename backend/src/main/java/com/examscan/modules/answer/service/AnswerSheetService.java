@@ -274,16 +274,16 @@ public class AnswerSheetService {
         int colCount = 5;                      // 选择题每行列数
         int judgeCols = dense ? 6 : colCount;  // 判断题只需 √/× 两个涂点，可放更多列
         int cellH = dense ? 126 : 150;         // 涂卡格高
-        int optionGap = 58;
-        int bubbleR = 20;
+        int optionGap = 62;                    // 涂点略放大后同步拉开横向间距，避免字母拥挤
+        int bubbleR = 22;                      // A/B/C/D 涂色框 40px→44px（约 3.7mm），更好涂写
         int bubbleCy = dense ? 90 : 100;       // 涂点相对格顶的 y
         int boxShrink = dense ? 12 : 20;       // 格框内收
         int gapBubble = dense ? 16 : 30;       // 涂卡大题后的间距
-        int fillLineGap = dense ? 80 : 110;    // 填空横线行距
-        int gapFill = dense ? 14 : 16;         // 填空行间距
+        int fillLineGap = dense ? 90 : 120;    // 填空横线行距（舒适档约 10.2mm）
+        int gapFill = dense ? 16 : 20;         // 填空行间距
         int ansHeaderH = dense ? 62 : 72;      // 解答题题头高
-        int ansLineGap = dense ? 92 : 150;     // 解答题横线行距（加大书写空间，每条约 12.7mm）
-        int gapAns = dense ? 16 : 32;          // 解答题框间距
+        int ansLineGap = dense ? 104 : 160;    // 解答题横线行距（舒适档约 13.5mm，紧凑档约 8.8mm）
+        int gapAns = dense ? 20 : 36;          // 解答题框间距
         int gapSection = dense ? 10 : 20;      // 大题之间间距
         // 续页正文起点：与首页一致，都在每页信息区+涂卡区下方
         int pageStartOff = INFO_Y + 470;

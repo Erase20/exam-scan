@@ -39,17 +39,21 @@ const props = defineProps({
   color: { type: String, default: '#409EFF' },
   unit: { type: String, default: '人' },
   height: { type: Number, default: 260 },
+  max: { type: Number, default: 0 }, // >0 时固定纵轴上限（如满分），0 时按数据自适应
 })
 
 const W = 720, H = 260, PAD_L = 46, PAD_R = 16, PAD_T = 22, PAD_B = 42
 const gradId = 'bar-grad-' + useId().replace(/[^a-zA-Z0-9_-]/g, '')
 
 const maxVal = computed(() => Math.max(0, ...props.values.map(v => Number(v) || 0)))
-const niceMax = computed(() => (maxVal.value <= 4 ? 4 : Math.ceil(maxVal.value / 4) * 4))
+const niceMax = computed(() => {
+  if (props.max > 0) return Math.max(4, Number(props.max))
+  return maxVal.value <= 4 ? 4 : Math.ceil(maxVal.value / 4) * 4
+})
 
 const ticks = computed(() => Array.from({ length: 5 }, (_, i) => ({
   y: PAD_T + (H - PAD_T - PAD_B) * i / 4,
-  label: Math.round(niceMax.value * (4 - i) / 4),
+  label: Math.round(niceMax.value * (4 - i) / 4 * 10) / 10,
 })))
 
 const bars = computed(() => {
