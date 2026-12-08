@@ -57,11 +57,12 @@
       <div class="rv-card">
         <div class="rv-card-head">逐题打分（点分数直接改）</div>
         <div v-for="(d, i) in details" :key="d.paperItemId || i" class="rv-q"
-             :class="{ 'rv-q-warn': isManual(d) }">
+             :class="{ 'rv-q-warn': isManual(d), 'rv-q-miss': isNotFull(d) }">
           <div class="rv-q-top">
             <span class="rv-q-no">{{ d.qNo || (i + 1) }}</span>
             <span class="rv-q-type">{{ typeLabel(d.qType) }}</span>
             <span class="rv-q-verdict" :class="verdictClass(d.verdict)">{{ verdictLabel(d.verdict) }}</span>
+            <span v-if="isNotFull(d)" class="rv-q-miss-tag">未满分</span>
             <span class="rv-q-full">满分 {{ d.score }}</span>
           </div>
           <div class="rv-q-ans">
@@ -182,6 +183,12 @@ const typeLabel = t => ({ CHOICE: '选择', FILL: '填空', JUDGE: '判断', ANS
 const verdictLabel = v => ({ CORRECT: '对', WRONG: '错', BLANK: '空', MULTI: '多涂', PART: '部分分', MANUAL: '待判' }[v] || v || '—')
 const verdictClass = v => ({ CORRECT: 'vc-ok', WRONG: 'vc-bad', BLANK: 'vc-gray', MULTI: 'vc-warn', PART: 'vc-warn', MANUAL: 'vc-warn' }[v] || 'vc-gray')
 const isManual = d => d.verdict === 'MANUAL' || d.qType === 'ANSWER' || d.qType === 'CALC'
+// 已阅题目只要得分低于满分就高亮：0 分、部分分、待判题都算，满分题保持原样
+const isNotFull = d => {
+  const full = Number(d?.score)
+  const got = Number(d?.gotScore)
+  return Number.isFinite(full) && full > 0 && (!Number.isFinite(got) || got < full - 0.001)
+}
 
 async function loadPapers() {
   papers.value = await http.get('/paper/list').catch(() => [])
@@ -314,6 +321,10 @@ onMounted(async () => {
 .rv-card-head { font-weight: 600; font-size: 14px; margin-bottom: 8px; }
 .rv-q { border: 1px solid #ebeef5; border-radius: 8px; padding: 8px; margin-bottom: 8px; }
 .rv-q-warn { background: #fdf6ec; }
+.rv-q-miss { background: #fff1f0; border-color: #ffa39e; border-left: 4px solid #f5222d; padding-left: 7px; }
+.rv-q-miss .rv-q-no, .rv-q-miss .rv-q-full { color: #f5222d; }
+.rv-q-miss-tag { background: #f5222d; color: #fff; border-radius: 8px; padding: 1px 6px; font-size: 11px; }
+.rv-q-miss .rv-score-input { border-color: #f5222d; color: #f5222d; background: #fff7f7; }
 .rv-q-top { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .rv-q-no { font-weight: 700; font-size: 14px; min-width: 30px; }
 .rv-q-type { color: #909399; }
