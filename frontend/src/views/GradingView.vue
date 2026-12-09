@@ -222,9 +222,9 @@
           显示 {{ filteredRecords.length }} / {{ records.length }} 条；导出与批量删除只作用于筛选后的记录
         </span>
       </div>
-      <el-table ref="recTableRef" :data="filteredRecords" size="small" style="margin-top:8px"
+      <el-table ref="recTableRef" :data="filteredRecords" row-key="id" size="small" style="margin-top:8px"
                 @selection-change="s => recSel = s">
-        <el-table-column type="selection" width="40" />
+        <el-table-column type="selection" width="40" reserve-selection />
         <el-table-column prop="id" label="ID" width="60" />
         <el-table-column prop="createTime" label="时间" width="150" class-name="col-optional">
           <template #default="{ row }">{{ (row.createTime || '').replace('T', ' ').slice(0, 19) }}</template>
@@ -270,7 +270,7 @@
                         class="rec-no-input"
                         :class="{ 'stu-warn': !row.studentName }"
                         :ref="el => setNoRef(row.id, el)"
-                        @change="saveInfo(row)" @keyup.enter="fixNo(row)" />
+                        @input="dirtyInfoIds.add(row.id)" @change="saveInfo(row)" @keyup.enter="fixNo(row)" />
               <el-image v-if="row.imagePath" :src="`/api/grading/${row.id}/crop/id`"
                         fit="contain"
                         style="width:66px;height:30px;flex:none;background:#fafafa;border:1px solid #ebeef5;border-radius:3px"
@@ -358,6 +358,8 @@ function goStats() {
   router.push({ path: '/grading-stats', query: paperId.value ? { paperId: paperId.value } : {} })
 }
 const grading = ref(false); const result = ref(null); const records = ref([])
+// 考号本地已改、尚未保存确认的行：轮询时保留本地值，避免被服务器旧值打回
+const dirtyInfoIds = new Set()
 
 // ---------- 阅卷记录筛选（考号/姓名/班级） ----------
 const recFilter = reactive({ no: '', name: '', className: '' })
@@ -802,12 +804,13 @@ let seenRecordIds = null   // 已展示过的记录，用于发现新记录（�
 
 async function loadRecords() {
   const list = await http.get('/grading/list').catch(() => [])
-  // 轮询刷新合并：正在考号框输入时（考号框聚焦中），保留本地行的考生信息字段，
-  // 否则输入到一半的考号会被服务器值覆盖打回原形
-  const editingNo = document.activeElement?.classList?.contains('rec-no-input')
+  // 按 id 合并：本地改了考号但还没确认的行，轮询时保留本地值，避免被服务器旧值打回
+  const old = new Map((records.value || []).map(r => [r.id, r]))
   records.value = (list || []).map(s => {
-    const local = editingNo && (records.value || []).find(r => r.id === s.id)
-    return local ? { ...s, studentNo: local.studentNo, studentName: local.studentName, className: local.className } : s
+    const local = old.get(s.id)
+    return local && dirtyInfoIds.has(s.id)
+      ? { ...s, studentNo: local.studentNo, studentName: local.studentName, className: local.className }
+      : s
   })
   // 班级下拉选项随记录动态更新（筛选框保留用户已选值）
   // 首次只记基线；之后每发现一条新记录就自动展示到「阅卷结果」区
@@ -826,25 +829,32 @@ async function loadRecords() {
 
 /** 补录/更正 学号、班级、姓名（失焦即保存；三者一致则阅卷统计自动合并）。返回保存后的记录 */
 async function saveInfo(row) {
+  const id = row.id
+  dirtyInfoIds.add(id)
   try {
-    const gs = await http.post(`/grading/${row.id}/info`, {
+    const gs = await http.post(`/grading/${id}/info`, {
       studentNo: row.studentNo || '',
       className: row.className || '',
       studentName: row.studentName || '',
     })
     if (gs) {
-      row.studentNo = gs.studentNo ?? row.studentNo
-      row.className = gs.className ?? row.className
-      row.studentName = gs.studentName ?? row.studentName
+      // 轮询可能已替换行对象，必须按 id 重新定位再写回
+      const target = records.value.find(r => r.id === id)
+      if (target) {
+        target.studentNo = gs.studentNo ?? target.studentNo
+        target.className = gs.className ?? target.className
+        target.studentName = gs.studentName ?? target.studentName
+      }
     }
     return gs
-  } catch (e) { return null }
+  } catch (e) { return null } finally { dirtyInfoIds.delete(id) }
 }
 
 // ---------- 考号修正联动 ----------
 const noInputRefs = {}
 function setNoRef(id, el) {
   if (el) noInputRefs[id] = el
+  else delete noInputRefs[id]
 }
 
 function focusNo(id) {

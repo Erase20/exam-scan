@@ -47,6 +47,20 @@ public class GradingController {
         return R.ok(taskService.list());
     }
 
+    /** 队列内修改考生信息（排队中暂存，已完成则直接改库） */
+    @PutMapping("/task/{taskId}/info")
+    public R<Map<String, Object>> taskInfo(@PathVariable String taskId,
+                                           @RequestBody Map<String, String> body) {
+        return R.ok(taskService.updateInfo(taskId, body.get("studentNo"),
+                body.get("studentName"), body.get("className")));
+    }
+
+    /** 队列内删除/取消答题卡（已完成则同时删除阅卷记录） */
+    @DeleteMapping("/task/{taskId}")
+    public R<Map<String, Object>> taskDelete(@PathVariable String taskId) {
+        return R.ok(taskService.delete(taskId));
+    }
+
     /** 上传答题卡扫描件并自动阅卷 */
     @PostMapping(value = "/grade", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public R<Map<String, Object>> grade(@RequestPart("file") MultipartFile file,

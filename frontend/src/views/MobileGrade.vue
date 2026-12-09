@@ -41,9 +41,9 @@
       </div>
       <button type="button" class="m-shot" :class="{ disabled: !curPaperId || uploading }"
               :disabled="!curPaperId || uploading" @click="frameVisible = true">
-        <span v-if="!uploading">📷 拍照录入（可连续拍下一张）</span>
-        <span v-else class="m-loading">⏳ 正在上传…</span>
+        <span>📷 拍照录入（可连续拍下一张）</span>
       </button>
+      <div v-if="uploading" class="m-progress m-progress-upload"><i></i></div>
       <label class="m-album" :class="{ disabled: !curPaperId || uploading }">
         <input type="file" accept="image/*" hidden
                :disabled="!curPaperId || uploading" @change="e => onShot(e, false)" />
@@ -58,23 +58,29 @@
       </div>
       <div v-if="previewUrl" class="m-preview">
         <img :src="previewUrl" alt="拍照结果预览" />
-        <span v-if="uploading" class="m-loading">⏳ 正在上传…</span>
       </div>
-      <!-- 异步任务队列：上传不阻塞，后台依次识别，实时显示进度 -->
+      <!-- 异步任务队列：进度条呈现，不再弹完成提示；每行可改考号、可删除 -->
       <div v-if="tasks.length" class="m-task-box">
-        <div class="m-task-head">识别队列（{{ tasks.filter(t => t.status === 'DONE').length }}/{{ tasks.length }} 完成）</div>
-        <div v-for="t in tasks" :key="t.taskId" class="m-task" @click="t.status === 'DONE' && taskDetail(t)">
-          <span class="m-task-status" :class="t.status.toLowerCase()">
-            {{ t.status === 'PENDING' ? '排队' : t.status === 'PROCESSING' ? '识别中' : t.status === 'DONE' ? '完成' : '失败' }}
-          </span>
-          <span class="m-task-name">{{ t.studentName || (t.result?.studentNo ? '考号 ' + t.result.studentNo : '答题卡') }}</span>
-          <span v-if="t.status === 'DONE'" class="m-task-score">{{ t.totalScore }}/{{ t.fullScore }}</span>
-          <span v-else-if="t.error" class="m-task-err">{{ t.error }}</span>
+        <div class="m-task-head">识别队列</div>
+        <div class="m-progress m-progress-all"><i :style="{ width: queueProgress + '%' }"></i></div>
+        <div v-for="t in tasks" :key="t.taskId" class="m-task">
+          <div class="m-task-line" @click="t.status === 'DONE' && taskDetail(t)">
+            <span class="m-task-name">
+              <b v-if="t.studentNo">考号 {{ t.studentNo }}</b>
+              <b v-else-if="t.studentName">{{ t.studentName }}</b>
+              <b v-else>答题卡</b>
+            </span>
+            <span v-if="t.status === 'DONE'" class="m-task-score">{{ t.totalScore }}/{{ t.fullScore }}</span>
+            <button type="button" class="m-task-btn" @click.stop="openTaskEdit(t)">改</button>
+            <button type="button" class="m-task-btn danger" @click.stop="deleteTask(t)">删</button>
+          </div>
+          <div class="m-progress" :class="t.status.toLowerCase()"><i :style="{ width: taskProgress(t) + '%' }"></i></div>
+          <div v-if="t.status === 'FAILED'" class="m-task-err">{{ t.error }}</div>
         </div>
       </div>
       <div class="m-tip">
-        拍照时会出现绿色取景线框：请正对答题卡，把整张答题卡（含四角黑色定位方块）放入框内；
-        系统会自动识别四个定位点并校正裁切，无需手动调整，避免倾斜、反光和遮挡；提交后几秒内自动出分。
+        拍照时绿色线框会贴合摄像头画面：请把整张答题卡（含四角黑色定位方块）放进框内，锁定四角后才能拍摄；
+        裁切后会先显示预览，点「确认使用并排队」才进入识别队列。识别进度看上方进度条，不再弹提示。
         <br />若拍照/上传一直失败：百度等浏览器请关闭「云加速」，或改用系统自带浏览器。
       </div>
     </div>
@@ -100,7 +106,7 @@
             ? '该考生不在考生库中，请核对是否为本库考生'
             : '考生信息识别不完整，请核对答题卡并修正' }}
         </div>
-        <button type="button" class="m-lib-fix" @click="libDlg = true; searchStudents()">✏️ 修正考生信息</button>
+        <button type="button" class="m-lib-fix" @click="openFixDlg">✏️ 修正考生信息</button>
       </div>
       <div v-if="crops.length" class="m-crops">
         <div v-for="c in crops" :key="c.label" class="m-crop">
@@ -150,7 +156,7 @@
     <!-- 修正考生信息：从考生库中选择，不允许凭空录入 -->
     <div v-if="libDlg" class="m-modal-mask" @click.self="libDlg = false">
       <div class="m-modal">
-        <div class="m-modal-title">修正考生信息（记录 #{{ result?.gradeId }}）</div>
+        <div class="m-modal-title">修正考生信息（记录 #{{ fixTargetId }}）</div>
         <input v-model="libKeyword" class="m-select" style="margin-bottom:8px"
                placeholder="搜索考号 / 姓名" @input="searchStudents" />
         <div class="m-lib-list">
@@ -161,6 +167,21 @@
           </div>
         </div>
         <button type="button" class="m-change" style="margin-top:10px" @click="libDlg = false">取消</button>
+      </div>
+    </div>
+
+    <!-- 队列内修改考生信息：排队中暂存，识别后直接改库 -->
+    <div v-if="taskEditDlg" class="m-modal-mask" @click.self="taskEditDlg = false">
+      <div class="m-modal">
+        <div class="m-modal-title">修改队列考生信息（{{ taskEdit.taskId }}）</div>
+        <label class="m-edit-label">考号</label>
+        <input v-model="taskEdit.studentNo" class="m-select" placeholder="4~8 位考号" />
+        <label class="m-edit-label">姓名</label>
+        <input v-model="taskEdit.studentName" class="m-select" placeholder="姓名（考号命中考生库时以库内为准）" />
+        <label class="m-edit-label">班级</label>
+        <input v-model="taskEdit.className" class="m-select" placeholder="班级" />
+        <button type="button" class="m-lib-fix" style="margin-top:12px" @click="saveTaskEdit">保存修改</button>
+        <button type="button" class="m-change" style="margin-top:8px" @click="taskEditDlg = false">取消</button>
       </div>
     </div>
   </div>
@@ -188,6 +209,9 @@ const previewUrl = ref(null)  // 拍照后的本地预览
 const frameVisible = ref(false)
 const tasks = ref([])          // 异步识别任务队列（上传即返回，后台依次处理）
 let taskTimer = null
+const shownTaskIds = new Set() // 已完成且已切到结果卡的任务，避免轮询替换对象后重复处理
+const taskEditDlg = ref(false)
+const taskEdit = ref({ taskId: '', studentNo: '', studentName: '', className: '' })
 const gradeMode = ref(localStorage.getItem('examGradeMode') || 'ocr')
 const saveGradeMode = () => localStorage.setItem('examGradeMode', gradeMode.value)
 let pollTimer = null
@@ -213,11 +237,28 @@ const curPaper = computed(() => papers.value.find(p => Number(p.id) === Number(c
 const verdictLabel = v => ({ CORRECT: '正确', WRONG: '错误', BLANK: '未作答', MULTI: '多涂', MANUAL: '待人工' }[v] || v)
 const verdictType = v => ({ CORRECT: 'success', WRONG: 'danger', BLANK: 'info', MULTI: 'warning', MANUAL: 'warning' }[v] || 'info')
 
+// 进度条：后端给 progress，老服务兜底按状态映射
+const taskProgress = t => {
+  if (t?.progress != null) return Number(t.progress) || 0
+  return { PENDING: 8, PROCESSING: 45, DONE: 100, FAILED: 100 }[t?.status] || 0
+}
+const queueProgress = computed(() => {
+  if (!tasks.value.length) return 0
+  return Math.round(tasks.value.reduce((s, t) => s + taskProgress(t), 0) / tasks.value.length)
+})
+
 // ---------- 非考生库考生修正 ----------
 const libDlg = ref(false)
 const libKeyword = ref('')
 const libStudents = ref([])
 let libSearchTimer = null
+const fixTargetId = ref(null)
+
+function openFixDlg() {
+  fixTargetId.value = result.value?.gradeId || null
+  libDlg.value = true
+  searchStudents()
+}
 
 function searchStudents() {
   clearTimeout(libSearchTimer)
@@ -229,7 +270,7 @@ function searchStudents() {
 
 async function pickStudent(s) {
   try {
-    await http.post(`/grading/${result.value.gradeId}/info`, {
+    await http.post(`/grading/${fixTargetId.value}/info`, {
       studentNo: s.studentNo, studentName: s.name, className: s.className || '',
     })
     ElMessage.success(`已修正为考生：${s.name}（${s.studentNo}）`)
@@ -274,9 +315,8 @@ async function handlePhoto(raw, fromCamera) {
     // 异步提交：秒级返回 taskId，接着可以马上拍下一张
     const r = await http.post(url, fd,
       { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 30000 })
-    tasks.value.unshift({ taskId: r.taskId, status: 'PENDING' })
+    tasks.value.unshift({ taskId: r.taskId, status: 'PENDING', progress: 8 })
     startTaskPolling()
-    ElMessage.success('已上传，后台识别中 — 可以继续拍下一张')
   } catch (err) {
     ElMessage.error((fromCamera ? '上传失败：' : '上传失败：') + uploadErrMsg(err))
   } finally {
@@ -284,29 +324,71 @@ async function handlePhoto(raw, fromCamera) {
   }
 }
 
-/** 轮询任务状态：有排队/处理中的任务时每 2 秒刷新，全部完成停止 */
+/** 拉取任务列表；新完成的只切结果卡，不弹任何完成提示 */
+async function refreshTasks() {
+  const all = await http.get('/grading/tasks')
+  tasks.value = (all || []).map(t => ({ ...t }))
+  for (const t of tasks.value) {
+    if (t.status === 'DONE' && !shownTaskIds.has(t.taskId)) {
+      shownTaskIds.add(t.taskId)
+      // 修正弹窗打开时不切走当前结果，避免改错记录
+      if (!libDlg.value) {
+        result.value = { ...t, status: 'PENDING', gradeId: t.gradeId }
+        mergeIntoId.value = t.gradeId
+      }
+      loadRecords()
+    }
+  }
+  return tasks.value
+}
+
+/** 有排队/处理中的任务时每 2 秒刷新进度，全部完成停止 */
 function startTaskPolling() {
   if (taskTimer) return
   taskTimer = setInterval(async () => {
     try {
-      const all = await http.get('/grading/tasks')
-      const map = new Map((all || []).map(t => [t.taskId, t]))
-      tasks.value = tasks.value.map(t => map.get(t.taskId) || t)
-      // 新完成的任务：显示结果 + 刷新记录列表
-      for (const t of tasks.value) {
-        if (t.status === 'DONE' && !t._shown) {
-          t._shown = true
-          result.value = { ...t, status: 'PENDING', gradeId: t.gradeId }
-          mergeIntoId.value = t.gradeId
-          ElMessage.success(`识别完成：${t.studentName || '考号 ' + (t.studentNo || '未识别')} ${t.totalScore}/${t.fullScore}`)
-          loadRecords()
-        }
-      }
-      if (!tasks.value.some(t => t.status === 'PENDING' || t.status === 'PROCESSING')) {
+      const cur = await refreshTasks()
+      if (!cur.some(t => t.status === 'PENDING' || t.status === 'PROCESSING')) {
         clearInterval(taskTimer); taskTimer = null
       }
     } catch (e) { /* 网络抖动下次轮询重试 */ }
   }, 2000)
+}
+
+function openTaskEdit(t) {
+  taskEdit.value = {
+    taskId: t.taskId,
+    studentNo: t.studentNo || '',
+    studentName: t.studentName || '',
+    className: t.className || '',
+  }
+  taskEditDlg.value = true
+}
+
+async function saveTaskEdit() {
+  const d = taskEdit.value
+  try {
+    await http.put(`/grading/task/${d.taskId}/info`, {
+      studentNo: d.studentNo, studentName: d.studentName, className: d.className,
+    })
+    taskEditDlg.value = false
+    await refreshTasks()
+    loadRecords()
+  } catch (e) { /* 全局拦截器已提示 */ }
+}
+
+async function deleteTask(t) {
+  const tip = t.status === 'DONE' ? '删除这条阅卷记录？' : '从识别队列删除这张答题卡？'
+  if (!window.confirm(tip)) return
+  try {
+    await http.delete(`/grading/task/${t.taskId}`)
+    shownTaskIds.delete(t.taskId)
+    tasks.value = tasks.value.filter(x => x.taskId !== t.taskId)
+    if (!tasks.value.some(x => x.status === 'PENDING' || x.status === 'PROCESSING')) {
+      clearInterval(taskTimer); taskTimer = null
+    }
+    loadRecords()
+  } catch (e) { /* 全局拦截器已提示 */ }
 }
 
 /** 点已完成的任务回看结果 */
@@ -361,12 +443,16 @@ onMounted(async () => {
   papers.value = await http.get('/paper/list').catch(() => [])
   if (!urlPaperId && papers.value.length) selPaperId.value = papers.value[0].id
   await loadRecords()
+  // 刷新/重进页面也要看到仍在队列里的答题卡
+  await refreshTasks().catch(() => [])
+  if (tasks.value.some(t => t.status === 'PENDING' || t.status === 'PROCESSING')) startTaskPolling()
   pollTimer = setInterval(loadRecords, 3000)   // 实时刷新已提交记录
 })
 
 onBeforeUnmount(() => {
   clearInterval(pollTimer)
   clearInterval(taskTimer)
+  clearTimeout(libSearchTimer)
   if (previewUrl.value) URL.revokeObjectURL(previewUrl.value)
 })
 </script>
@@ -445,16 +531,24 @@ onBeforeUnmount(() => {
 .m-preview .m-loading { display: block; font-size: 13px; color: #409eff; margin-top: 4px; }
 .m-task-box { border: 1px solid #ebeef5; border-radius: 8px; padding: 8px; margin-bottom: 10px; }
 .m-task-head { font-weight: 600; font-size: 12px; margin-bottom: 6px; color: #606266; }
-.m-task { display: flex; align-items: center; gap: 6px; padding: 7px 2px; border-bottom: 1px dashed #f0f0f0; font-size: 12px; }
+.m-progress { height: 6px; border-radius: 4px; background: #ebeef5; overflow: hidden; margin: 4px 0 8px; }
+.m-progress i { display: block; height: 100%; border-radius: 4px; background: #409eff; transition: width .5s ease; }
+.m-progress.pending i { background: #c0c4cc; }
+.m-progress.done i { background: #67c23a; }
+.m-progress.failed i { background: #f56c6c; }
+.m-progress-all { height: 8px; }
+.m-progress-upload { height: 5px; margin: 0 0 10px; }
+.m-progress-upload i { width: 35%; animation: mslide 1.1s infinite ease-in-out; }
+@keyframes mslide { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }
+.m-task { padding: 7px 2px; border-bottom: 1px dashed #f0f0f0; }
 .m-task:last-child { border-bottom: none; }
-.m-task-status { padding: 2px 6px; border-radius: 8px; font-size: 11px; flex: 0 0 auto; }
-.m-task-status.pending { background: #f4f4f5; color: #909399; }
-.m-task-status.processing { background: #ecf5ff; color: #409eff; }
-.m-task-status.done { background: #f0f9eb; color: #67c23a; }
-.m-task-status.failed { background: #fef0f0; color: #f56c6c; }
-.m-task-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-task-line { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+.m-task-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .m-task-score { font-weight: 700; color: #409eff; }
-.m-task-err { color: #f56c6c; font-size: 11px; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-task-btn { border: 1px solid #dcdfe6; background: #fff; border-radius: 5px; padding: 2px 7px; font-size: 11px; color: #606266; cursor: pointer; font-family: inherit; }
+.m-task-btn.danger { color: #f56c6c; border-color: #fbc4c4; }
+.m-task-err { color: #f56c6c; font-size: 11px; }
+.m-edit-label { display: block; font-size: 12px; color: #909399; margin: 10px 0 4px; }
 .m-card-head { display: flex; justify-content: space-between; align-items: center; font-weight: 600; font-size: 14px; margin-bottom: 8px; }
 .m-score { text-align: center; }
 .m-score-num { font-size: 44px; font-weight: 700; color: #409eff; }

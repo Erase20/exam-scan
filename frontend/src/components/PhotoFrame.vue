@@ -9,7 +9,7 @@
     <div v-if="stage === 'camera'" class="pf-body">
       <div class="pf-cam">
         <video ref="videoEl" autoplay playsinline muted></video>
-        <div class="pf-cam-frame" :class="{ locked: !!markers }" :style="{ aspectRatio: String(aspect) }">
+        <div class="pf-cam-frame" :class="{ locked: !!markers }" :style="camFrameStyle">
           <span class="pf-corner tl"></span><span class="pf-corner tr"></span>
           <span class="pf-corner bl"></span><span class="pf-corner br"></span>
           <span class="pf-mid h"></span><span class="pf-mid v"></span>
@@ -43,6 +43,14 @@
       </div>
     </div>
 
+    <!-- 裁切后确认：先看结果再决定是否进入识别队列 -->
+    <div v-else-if="stage === 'confirm'" class="pf-body pf-adjust">
+      <div ref="stageEl" class="pf-stage" :style="stageStyle">
+        <img :src="photoUrl" class="pf-photo" alt="裁切结果预览" draggable="false" />
+      </div>
+      <div class="pf-status ok">✓ 已按四角定位点校正裁切，请确认四角完整后使用</div>
+    </div>
+
     <!-- 自动处理 / 未识别到点位 -->
     <div v-else class="pf-body pf-adjust">
       <div ref="stageEl" class="pf-stage" :style="stageStyle">
@@ -62,12 +70,17 @@
 
     <div class="pf-bar">
       <template v-if="stage === 'camera'">
-        <button class="pf-btn primary" type="button" @click="captureFrame">📸 拍摄（自动裁切）</button>
+        <button class="pf-btn primary" type="button" :disabled="requireMarkers && !markers" @click="captureFrame">📸 拍摄（自动裁切）</button>
         <button class="pf-btn" type="button" @click="toFallback">改用系统相机</button>
       </template>
       <template v-else-if="stage === 'fallback'">
         <button class="pf-btn primary" type="button" @click="openSystemCamera">📷 拍照（自动裁切）</button>
         <button class="pf-btn" type="button" @click="openAlbum">从相册选择</button>
+      </template>
+      <template v-else-if="stage === 'confirm'">
+        <button class="pf-btn primary" type="button" @click="confirmCropped">✓ 确认使用并排队</button>
+        <button class="pf-btn" type="button" @click="resetCapture">重拍</button>
+        <button class="pf-btn" type="button" @click="useWhole">使用整图</button>
       </template>
       <template v-else-if="stage === 'processing'">
         <button class="pf-btn" type="button" @click="close">取消</button>
@@ -86,7 +99,6 @@
 
 <script setup>
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
-import { ElMessage } from 'element-plus'
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
@@ -108,7 +120,10 @@ const camInput = ref(null)
 const albumInput = ref(null)
 const photoUrl = ref(null)
 const photoFile = ref(null)
+const croppedFile = ref(null)
+const croppedUrl = ref(null)
 const photoSize = ref(null)
+const camFrameStyle = ref({})
 const stagePx = ref({ w: 320, h: 452 })
 const qualityWarn = ref('')
 const markers = ref(null)
@@ -128,6 +143,30 @@ const stageStyle = computed(() => ({
   height: `${stagePx.value.h}px`,
 }))
 
+/** 绿框必须贴合 video 实际显示区域（object-fit:contain 会有留白），否则用户以为拍全了，角标其实被画面边缘切掉 */
+function updateCamFrame() {
+  const v = videoEl.value
+  if (!v || !v.videoWidth || !v.clientWidth) {
+    camFrameStyle.value = {}
+    return
+  }
+  const cw = v.clientWidth, ch = v.clientHeight
+  const s = Math.min(cw / v.videoWidth, ch / v.videoHeight)
+  const dw = v.videoWidth * s, dh = v.videoHeight * s
+  const ox = (cw - dw) / 2, oy = (ch - dh) / 2
+  let h = dh * 0.9
+  let w = h * props.aspect
+  if (w > dw * 0.9) { w = dw * 0.9; h = w / props.aspect }
+  camFrameStyle.value = {
+    left: `${Math.round(ox + (dw - w) / 2)}px`,
+    top: `${Math.round(oy + (dh - h) / 2)}px`,
+    width: `${Math.round(w)}px`,
+    height: `${Math.round(h)}px`,
+    transform: 'none',
+    maxWidth: 'none',
+  }
+}
+
 function close() { visible.value = false }
 
 function stopStream() {
@@ -144,10 +183,14 @@ function cleanup() {
   cameraSeq++
   stopDetect()
   stopStream()
-  if (photoUrl.value) URL.revokeObjectURL(photoUrl.value)
+  if (croppedUrl.value) URL.revokeObjectURL(croppedUrl.value)
+  if (photoUrl.value && photoUrl.value !== croppedUrl.value) URL.revokeObjectURL(photoUrl.value)
   photoUrl.value = null
   photoFile.value = null
+  croppedFile.value = null
+  croppedUrl.value = null
   photoSize.value = null
+  camFrameStyle.value = {}
   qualityWarn.value = ''
   markers.value = null
   markerDots.value = []
@@ -189,6 +232,7 @@ async function openCamera() {
     if (videoEl.value) {
       videoEl.value.srcObject = stream
       await videoEl.value.play().catch(() => {})
+      updateCamFrame()
     }
     startDetect()
   } catch (e) {
@@ -209,6 +253,7 @@ async function doDetect() {
   if (detecting || stage.value !== 'camera') return
   const v = videoEl.value
   if (!v || !v.videoWidth) return
+  updateCamFrame()
   detecting = true
   try {
     const scale = Math.min(1, 700 / Math.max(v.videoWidth, v.videoHeight))
@@ -258,6 +303,7 @@ function openAlbum() { albumInput.value?.click() }
 function captureFrame() {
   const v = videoEl.value
   if (!v || !v.videoWidth) return
+  if (props.requireMarkers && !markers.value) return
   // 直接按上传目标尺寸（长边 2000px、质量 0.85）编码，省掉提交前的二次解码压缩，上传更快
   const maxSide = 2000
   const scale = Math.min(1, maxSide / Math.max(v.videoWidth, v.videoHeight))
@@ -301,6 +347,7 @@ function fitStage(w, h) {
 }
 function onResize() {
   if (photoSize.value) fitStage(photoSize.value.w, photoSize.value.h)
+  updateCamFrame()
 }
 onMounted(() => window.addEventListener('resize', onResize))
 
@@ -357,9 +404,7 @@ async function usePhoto(file) {
     try {
       const cropped = await autoCrop(file)
       if (cropped) {
-        ElMessage.success('已按四角定位点自动校正裁切')
-        emit('confirm', cropped)
-        close()
+        showConfirm(cropped)
         return
       }
     } catch (e) { /* 网络异常按下面兜底 */ }
@@ -374,6 +419,31 @@ async function usePhoto(file) {
   img.src = photoUrl.value
 }
 
+/** 裁切成功后先看预览，用户点「确认使用」才进入识别队列 */
+function showConfirm(file) {
+  if (croppedUrl.value) URL.revokeObjectURL(croppedUrl.value)
+  if (photoUrl.value && photoUrl.value !== croppedUrl.value) URL.revokeObjectURL(photoUrl.value)
+  croppedFile.value = file
+  croppedUrl.value = URL.createObjectURL(file)
+  photoUrl.value = croppedUrl.value
+  const img = new Image()
+  img.onload = () => {
+    photoSize.value = { w: img.naturalWidth, h: img.naturalHeight }
+    fitStage(img.naturalWidth, img.naturalHeight)
+    stage.value = 'confirm'
+  }
+  img.onerror = () => {
+    photoSize.value = null
+    stage.value = 'confirm'
+  }
+  img.src = photoUrl.value
+}
+
+function confirmCropped() {
+  if (croppedFile.value) emit('confirm', croppedFile.value)
+  close()
+}
+
 function retryAuto() {
   if (photoFile.value) usePhoto(photoFile.value)
 }
@@ -384,11 +454,16 @@ function useWhole() {
 }
 
 function resetCapture() {
-  if (photoUrl.value) URL.revokeObjectURL(photoUrl.value)
+  if (croppedUrl.value) URL.revokeObjectURL(croppedUrl.value)
+  if (photoUrl.value && photoUrl.value !== croppedUrl.value) URL.revokeObjectURL(photoUrl.value)
   photoUrl.value = null
   photoFile.value = null
+  croppedFile.value = null
+  croppedUrl.value = null
   photoSize.value = null
   qualityWarn.value = ''
+  markers.value = null
+  markerDots.value = []
   openCamera()
 }
 
@@ -462,4 +537,6 @@ onBeforeUnmount(() => {
   padding: 10px; background: rgba(0, 0, 0, .9);
 }
 .pf-btn.primary { background: #409eff; font-weight: 600; }
+.pf-btn:disabled { opacity: .42; cursor: not-allowed; }
+.pf-status.ok { color: #4cd964; font-weight: 600; }
 </style>

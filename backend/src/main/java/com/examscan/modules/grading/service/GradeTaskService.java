@@ -1,6 +1,7 @@
 package com.examscan.modules.grading.service;
 
 import com.examscan.common.BizException;
+import com.examscan.modules.grading.entity.GradeSheet;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
@@ -51,6 +52,11 @@ public class GradeTaskService {
         volatile String error;
         volatile long submitTime = System.currentTimeMillis();
         volatile long doneTime;
+        // 队列内可改的考生信息：识别前录入则完成后写回结果，识别后录入则直接改库
+        volatile String studentNo = "";
+        volatile String studentName = "";
+        volatile String className = "";
+        volatile boolean cancelRequested = false;
 
         Job(String id, byte[] image, Long paperId, Long sheetId, Long mergeInto,
             Integer pageIndex, String mode) {
@@ -85,6 +91,10 @@ public class GradeTaskService {
         while (!Thread.currentThread().isInterrupted()) {
             try {
                 Job job = queue.take();
+                if (job.cancelRequested) {
+                    jobs.remove(job.id);
+                    continue;
+                }
                 job.status = "PROCESSING";
                 try {
                     // 校验 mergeInto 目标仍有效，失效则降级为新建记录（不丢学生答卷）
@@ -93,10 +103,19 @@ public class GradeTaskService {
                         log.warn("异步任务 {} 的 mergeInto={} 不存在，降级为新建记录", job.id, merge);
                         merge = null;
                     }
-                    job.result = gradingService.grade(job.image, job.paperId, job.sheetId,
+                    Map<String, Object> result = gradingService.grade(job.image, job.paperId, job.sheetId,
                             job.mode, job.pageIndex, merge);
+                    Long gradeId = toLong(result.get("gradeId"));
+                    // 识别期间用户点了删除：删掉刚落库的记录，不从队列列表露出
+                    if (gradeId != null && job.cancelRequested) {
+                        gradingService.deleteRecords(List.of(gradeId));
+                        jobs.remove(job.id);
+                        continue;
+                    }
+                    applyInfoOverride(job, result, gradeId);
+                    job.result = result;
                     job.status = "DONE";
-                    log.info("异步阅卷任务 {} 完成 gradeId={}", job.id, job.result.get("gradeId"));
+                    log.info("异步阅卷任务 {} 完成 gradeId={}", job.id, gradeId);
                 } catch (Exception e) {
                     job.status = "FAILED";
                     job.error = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
@@ -121,39 +140,131 @@ public class GradeTaskService {
         }
     }
 
+    private static Long toLong(Object v) {
+        if (v == null) return null;
+        if (v instanceof Number n) return n.longValue();
+        try { return Long.valueOf(String.valueOf(v).trim()); } catch (Exception e) { return null; }
+    }
+
+    private static boolean notBlank(String s) {
+        return s != null && !s.trim().isEmpty();
+    }
+
+    private static boolean hasInfo(Job job) {
+        return notBlank(job.studentNo) || notBlank(job.studentName) || notBlank(job.className);
+    }
+
+    /** 离线录入的考生信息：识别完成后写回落库记录与结果 Map */
+    private void applyInfoOverride(Job job, Map<String, Object> result, Long gradeId) {
+        if (gradeId == null || !hasInfo(job)) return;
+        try {
+            applyInfoToResult(job, gradingService.updateInfo(
+                    gradeId, job.studentNo, job.studentName, job.className));
+        } catch (Exception e) {
+            log.warn("异步任务 {} 应用考生信息失败: {}", job.id, e.getMessage());
+        }
+    }
+
+    private void applyInfoToResult(Job job, GradeSheet gs) {
+        if (gs == null || job.result == null) return;
+        job.result.put("studentNo", gs.getStudentNo());
+        job.result.put("studentName", gs.getStudentName());
+        job.result.put("className", gs.getClassName());
+    }
+
+    /** 队列内修改考生信息：未识别时暂存，识别后直接改库 */
+    public Map<String, Object> updateInfo(String taskId, String studentNo,
+                                          String studentName, String className) {
+        Job job = jobs.get(taskId);
+        if (job == null) throw new BizException("任务不存在或已过期");
+        job.studentNo = studentNo == null ? "" : studentNo.trim();
+        job.studentName = studentName == null ? "" : studentName.trim();
+        job.className = className == null ? "" : className.trim();
+        Long gradeId = toLong(job.result == null ? null : job.result.get("gradeId"));
+        if (gradeId != null) {
+            try {
+                applyInfoToResult(job, gradingService.updateInfo(
+                        gradeId, job.studentNo, job.studentName, job.className));
+            } catch (Exception e) {
+                throw new BizException("任务信息已更新，但已入库记录修改失败：" + e.getMessage());
+            }
+        }
+        return taskView(job);
+    }
+
+    /** 从队列删除：排队中直接移除；识别中标记取消；已完成同时删掉阅卷记录 */
+    public Map<String, Object> delete(String taskId) {
+        Job job = jobs.get(taskId);
+        if (job == null) throw new BizException("任务不存在或已过期");
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("taskId", taskId);
+        if ("PENDING".equals(job.status)) {
+            queue.remove(job);
+            jobs.remove(taskId);
+            out.put("deleted", true);
+            return out;
+        }
+        job.cancelRequested = true;
+        if ("PROCESSING".equals(job.status)) {
+            out.put("deleted", false);
+            out.put("message", "已标记取消，识别完成后不会显示");
+            return out;
+        }
+        Long gradeId = toLong(job.result == null ? null : job.result.get("gradeId"));
+        if (gradeId != null) gradingService.deleteRecords(List.of(gradeId));
+        jobs.remove(taskId);
+        out.put("deleted", true);
+        out.put("gradeId", gradeId);
+        return out;
+    }
+
+    private static String infoValue(Job job, String override, String resultKey) {
+        if (notBlank(override)) return override;
+        Object v = job.result == null ? null : job.result.get(resultKey);
+        return v == null ? null : String.valueOf(v);
+    }
+
+    private int progress(Job job) {
+        if ("DONE".equals(job.status) || "FAILED".equals(job.status)) return 100;
+        if ("PENDING".equals(job.status)) return 8;
+        long elapsed = System.currentTimeMillis() - job.submitTime;
+        return (int) Math.max(10, Math.min(90, 10 + elapsed / 1000));
+    }
+
+    /** 统一任务投影：前端进度条、编辑和删除都依赖这些字段 */
+    private Map<String, Object> taskView(Job job) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("taskId", job.id);
+        out.put("status", job.status);
+        out.put("progress", progress(job));
+        out.put("queueSize", queue.size());
+        out.put("elapsed", (job.doneTime > 0 ? job.doneTime : System.currentTimeMillis()) - job.submitTime);
+        out.put("gradeId", job.result == null ? null : job.result.get("gradeId"));
+        out.put("totalScore", job.result == null ? null : job.result.get("totalScore"));
+        out.put("fullScore", job.result == null ? null : job.result.get("fullScore"));
+        out.put("studentNo", infoValue(job, job.studentNo, "studentNo"));
+        out.put("studentName", infoValue(job, job.studentName, "studentName"));
+        out.put("className", infoValue(job, job.className, "className"));
+        out.put("submitTime", job.submitTime);
+        if ("FAILED".equals(job.status)) out.put("error", job.error);
+        return out;
+    }
+
     /** 查询任务状态；DONE 时带 result */
     public Map<String, Object> status(String taskId) {
         Job job = jobs.get(taskId);
         if (job == null) {
             throw new BizException("任务不存在或已过期（服务重启后内存任务清空）");
         }
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("taskId", job.id);
-        out.put("status", job.status);
-        out.put("queueSize", queue.size());
-        out.put("elapsed", (job.doneTime > 0 ? job.doneTime : System.currentTimeMillis()) - job.submitTime);
-        if ("DONE".equals(job.status)) {
-            out.put("result", job.result);
-        } else if ("FAILED".equals(job.status)) {
-            out.put("error", job.error);
-        }
+        Map<String, Object> out = taskView(job);
+        if ("DONE".equals(job.status)) out.put("result", job.result);
         return out;
     }
 
     /** 任务列表（供手机端批量查看进度） */
     public List<Map<String, Object>> list() {
         List<Map<String, Object>> out = new ArrayList<>();
-        for (Job job : jobs.values()) {
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("taskId", job.id);
-            m.put("status", job.status);
-            m.put("gradeId", job.result == null ? null : job.result.get("gradeId"));
-            m.put("totalScore", job.result == null ? null : job.result.get("totalScore"));
-            m.put("fullScore", job.result == null ? null : job.result.get("fullScore"));
-            m.put("studentName", job.result == null ? null : job.result.get("studentName"));
-            m.put("submitTime", job.submitTime);
-            out.add(m);
-        }
+        for (Job job : jobs.values()) out.add(taskView(job));
         out.sort((a, b) -> Long.compare((Long) b.get("submitTime"), (Long) a.get("submitTime")));
         return out;
     }
