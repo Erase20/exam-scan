@@ -9,14 +9,15 @@
     <div v-if="stage === 'camera'" class="pf-body">
       <div class="pf-cam">
         <video ref="videoEl" autoplay playsinline muted></video>
-        <div class="pf-cam-frame" :class="{ locked: !!markers }" :style="camFrameStyle">
+        <div class="pf-cam-frame" :class="{ locked: !!markers && !edgeWarn, edge: edgeWarn }" :style="camFrameStyle">
           <span class="pf-corner tl"></span><span class="pf-corner tr"></span>
           <span class="pf-corner bl"></span><span class="pf-corner br"></span>
           <span class="pf-mid h"></span><span class="pf-mid v"></span>
         </div>
         <span v-for="(p, i) in markerDots" :key="i" class="pf-dot" :style="p"></span>
-        <div class="pf-cam-hint" :class="{ locked: !!markers }">
-          {{ markers ? '✓ 已锁定四角定位点，拍摄后将自动校正裁切' : hint }}
+        <div class="pf-cam-hint" :class="{ locked: !!markers && !edgeWarn, edge: edgeWarn }">
+          {{ edgeWarn ? '⚠️ 定位点贴着画面边缘，继续拍会把缺失部分放大，请后退让整张卡连同四角完整入镜'
+             : markers ? '✓ 已锁定四角定位点，拍摄后将自动校正裁切' : hint }}
         </div>
       </div>
     </div>
@@ -62,7 +63,7 @@
       </div>
       <div v-if="stage === 'processing'" class="pf-status">⏳ 正在按四角定位点自动校正并裁切…</div>
       <template v-else>
-        <div class="pf-warn">⚠️ 未识别到四角定位点，请让整张答题卡完整进入线框、避免反光和遮挡后重拍</div>
+        <div class="pf-warn">{{ cropError || '⚠️ 未识别到四角定位点，请让整张答题卡完整进入线框、避免反光和遮挡后重拍' }}</div>
         <div v-if="qualityWarn" class="pf-warn">⚠️ {{ qualityWarn }}</div>
         <div class="pf-hint">也可直接使用整图（不做校正），但识别准确率可能下降。</div>
       </template>
@@ -70,7 +71,7 @@
 
     <div class="pf-bar">
       <template v-if="stage === 'camera'">
-        <button class="pf-btn primary" type="button" :disabled="requireMarkers && !markers" @click="captureFrame">📸 拍摄（自动裁切）</button>
+        <button class="pf-btn primary" type="button" :disabled="requireMarkers && (!markers || edgeWarn)" @click="captureFrame">📸 拍摄（自动裁切）</button>
         <button class="pf-btn" type="button" @click="toFallback">改用系统相机</button>
       </template>
       <template v-else-if="stage === 'fallback'">
@@ -126,6 +127,8 @@ const photoSize = ref(null)
 const camFrameStyle = ref({})
 const stagePx = ref({ w: 320, h: 452 })
 const qualityWarn = ref('')
+const edgeWarn = ref(false)   // 定位点贴边：继续校正只会放大已裁掉的部分
+const cropError = ref('')     // 自动裁切失败的具体原因
 const markers = ref(null)
 const markerDots = ref([])
 
@@ -192,6 +195,8 @@ function cleanup() {
   photoSize.value = null
   camFrameStyle.value = {}
   qualityWarn.value = ''
+  edgeWarn.value = false
+  cropError.value = ''
   markers.value = null
   markerDots.value = []
   stage.value = 'fallback'
@@ -267,7 +272,9 @@ async function doDetect() {
     fd.append('file', blob, 'frame.jpg')
     const resp = await fetch('/api/camera/detect', { method: 'POST', body: fd })
     const j = await resp.json()
-    const pts = j?.data?.found ? j.data.points : null
+    const edge = !!j?.data?.edge
+    edgeWarn.value = edge
+    const pts = j?.data?.found && !edge ? j.data.points : null
     markers.value = pts
     if (pts) {
       // video 是 object-fit: contain，需把帧内坐标映射到实际显示区域（含留白偏移）
@@ -284,6 +291,7 @@ async function doDetect() {
       markerDots.value = []
     }
   } catch (e) {
+    edgeWarn.value = false
     markers.value = null
     markerDots.value = []
   } finally {
@@ -382,7 +390,14 @@ async function autoCrop(file) {
   const fd = new FormData()
   fd.append('file', file, file.name || 'photo.jpg')
   const resp = await fetch('/api/camera/auto-crop', { method: 'POST', body: fd })
-  if (!resp.ok) return null
+  cropError.value = ''
+  if (!resp.ok) {
+    try {
+      const j = await resp.json()
+      cropError.value = j?.message || ''
+    } catch (e) { /* 非 JSON 错误保留通用提示 */ }
+    return null
+  }
   const blob = await resp.blob()
   if (!blob || !blob.size) return null
   return new File([blob], `auto-crop-${Date.now()}.jpg`, { type: 'image/jpeg' })
@@ -462,6 +477,8 @@ function resetCapture() {
   croppedUrl.value = null
   photoSize.value = null
   qualityWarn.value = ''
+  edgeWarn.value = false
+  cropError.value = ''
   markers.value = null
   markerDots.value = []
   openCamera()
@@ -496,11 +513,13 @@ onBeforeUnmount(() => {
   box-shadow: 0 0 0 9999px rgba(0, 0, 0, .45);
 }
 .pf-cam-frame.locked { border-color: #4cd964; }
+.pf-cam-frame.edge { border-color: #f5a623; }
 .pf-cam-hint, .pf-hint {
   position: absolute; bottom: 10px; left: 10px; right: 10px; text-align: center;
   font-size: 12px; line-height: 1.6; color: #fff; text-shadow: 0 1px 3px #000;
 }
 .pf-cam-hint.locked { color: #4cd964; font-weight: 600; }
+.pf-cam-hint.edge { color: #ffd591; font-weight: 600; }
 .pf-dot {
   position: absolute; width: 12px; height: 12px; margin: -6px 0 0 -6px;
   border-radius: 50%; background: #4cd964; box-shadow: 0 0 0 2px #fff;

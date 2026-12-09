@@ -29,6 +29,8 @@ public class CameraController {
 
     private static final int PAGE_W = 2480;
     private static final int PAGE_H = 3508;
+    /** 定位点离画面边缘小于 4% 时视为取景不完整：再校正只会把缺掉的部分放大 */
+    private static final double EDGE_MARGIN_RATIO = 0.04;
 
     /**
      * 自动裁切：找到四个定位点则输出拉正后的标准 A4 页面（image/jpeg）；
@@ -42,6 +44,19 @@ public class CameraController {
             return ResponseEntity.badRequest().body(Map.of("message", "无法读取图片"));
         }
         saveArchive(file, true);
+        // 先判断点位是否贴边：贴边说明角标已被画面切掉，继续透视校正只会把缺失部分放大
+        double[][] pts = null;
+        try {
+            pts = PerspectiveCorrector.detectMarkers(img, PAGE_W, PAGE_H);
+        } catch (Exception e) {
+            pts = null;
+        }
+        if (pts == null) {
+            return ResponseEntity.status(422).body(Map.of("message", "未识别到四角定位点，请后退让整张卡完整入镜后重拍"));
+        }
+        if (tooCloseToEdge(pts, img.getWidth(), img.getHeight())) {
+            return ResponseEntity.status(422).body(Map.of("message", "定位点贴着画面边缘，继续裁切会把缺失部分放大，请后退让四角完整入镜后重拍"));
+        }
         BufferedImage out;
         try {
             out = PerspectiveCorrector.autoCorrect(img, PAGE_W, PAGE_H);
@@ -89,11 +104,24 @@ public class CameraController {
             m.put("y", p[1]);
             list.add(m);
         }
-        out.put("found", true);
-        out.put("points", list);
+        boolean edge = tooCloseToEdge(pts, img.getWidth(), img.getHeight());
+        out.put("found", !edge);
+        out.put("edge", edge);
+        out.put("points", edge ? List.of() : list);
+        out.put("message", edge ? "定位点贴着画面边缘，请后退让整张卡完整入镜" : "");
         out.put("width", img.getWidth());
         out.put("height", img.getHeight());
         return R.ok(out);
+    }
+
+    /** 定位点贴边即视为取景不完整，不再进入放大式透视校正 */
+    private static boolean tooCloseToEdge(double[][] pts, int w, int h) {
+        double mx = w * EDGE_MARGIN_RATIO, my = h * EDGE_MARGIN_RATIO;
+        for (double[] p : pts) {
+            if (p == null || p.length < 2) return true;
+            if (p[0] < mx || p[0] > w - mx || p[1] < my || p[1] > h - my) return true;
+        }
+        return false;
     }
 
     private BufferedImage read(MultipartFile file) {
