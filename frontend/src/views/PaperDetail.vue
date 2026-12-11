@@ -38,26 +38,32 @@
 
       <!-- 单题模式：上下翻页逐题查看，答案跟随上方开关显隐 -->
       <div v-if="singleMode && curQ" ref="singleSheet" class="paper-sheet single-sheet">
-        <div class="single-head no-print">
-          <span><b>{{ cnNum(curQ.secIdx) }}、{{ curQ.secName }}</b>　第 {{ curQ.no }} 题（{{ typeLabel(curQ.qType) }}，{{ fmtNum(curQ.score) }} 分）</span>
-          <span class="single-tools">
-            <el-switch v-model="showAnswer" active-text="显示答案" inactive-text="隐藏答案" />
-            <span style="color:#909399">{{ singleIdx + 1 }} / {{ previewList.length }}</span>
-            <el-button size="small" type="warning" plain @click="toggleFull">{{ isFull ? '退出全屏' : '⛶ 全屏显示' }}</el-button>
-          </span>
-        </div>
-        <p class="p-stem"><b>{{ curQ.no }}．</b><span v-html="curQ.stemHtml"></span></p>
-        <div v-if="curQ.images.length" class="p-imgs">
-          <img v-for="(u, i) in curQ.images" :key="i" :src="u" alt="">
-        </div>
-        <p v-if="curQ.opts.length" class="p-opts">
-          <span v-for="o in curQ.opts" :key="o.key">{{ o.key }}．{{ o.content }}　　</span>
-        </p>
-        <p v-if="curQ.ansHtml" class="p-extra" v-html="curQ.ansHtml"></p>
-        <div v-else-if="showAnswer" class="p-extra" style="color:#c0c4cc">本题无答案信息</div>
-        <div class="single-nav no-print">
-          <el-button :disabled="singleIdx === 0" @click="singleIdx--">← 上一题</el-button>
-          <el-button :disabled="singleIdx >= previewList.length - 1" @click="singleIdx++">下一题 →</el-button>
+        <div class="sheet-inner">
+          <div class="single-head no-print">
+            <div class="head-left">
+              <span class="q-badge">{{ cnNum(curQ.secIdx) }}、{{ curQ.secName }}</span>
+              <span class="head-title">第 {{ curQ.no }} 题 · {{ typeLabel(curQ.qType) }} · {{ fmtNum(curQ.score) }} 分</span>
+            </div>
+            <div class="single-tools">
+              <el-switch v-model="showAnswer" active-text="显示答案" inactive-text="隐藏答案" />
+              <span class="progress-chip">{{ singleIdx + 1 }} / {{ previewList.length }}</span>
+              <el-button size="small" type="warning" plain @click="toggleFull">{{ isFull ? '退出全屏' : '⛶ 全屏显示' }}</el-button>
+            </div>
+          </div>
+          <div class="head-rule"></div>
+          <p class="p-stem"><b>{{ curQ.no }}．</b><span v-html="curQ.stemHtml"></span></p>
+          <div v-if="curQ.images.length" class="p-imgs">
+            <img v-for="(u, i) in curQ.images" :key="i" :src="u" alt="">
+          </div>
+          <p v-if="curQ.opts.length" class="p-opts">
+            <span v-for="o in curQ.opts" :key="o.key">{{ o.key }}．{{ o.content }}</span>
+          </p>
+          <p v-if="curQ.ansHtml" class="p-extra" v-html="curQ.ansHtml"></p>
+          <div v-else-if="showAnswer" class="p-extra p-extra-empty">本题无答案信息</div>
+          <div class="single-nav no-print">
+            <el-button :disabled="singleIdx === 0" @click="singleIdx--">← 上一题</el-button>
+            <el-button :disabled="singleIdx >= previewList.length - 1" @click="singleIdx++">下一题 →</el-button>
+          </div>
         </div>
       </div>
 
@@ -461,41 +467,104 @@ onMounted(load)
 .q-ans { margin-top: 6px; font-size: 13px; color: #67C23A; }
 
 /* ---------- 试卷预览 ---------- */
-/* 单题模式：醒目显示 —— 淡米黄底、加大字号 */
-.single-sheet {
-  max-width: 900px; margin: 0 auto; min-height: 50vh;
-  background: #fffdf0; border: 1px solid #f0dfae;
+/* 单题模式：与题目独立页一致的醒目卡片样式 */
+.paper-sheet.single-sheet {
+  max-width: 900px; margin: 0 auto; min-height: 50vh; padding: 0;
+  border: 1px solid #ead9a6; border-radius: 18px; overflow: hidden;
+  background: linear-gradient(145deg, #fffef9 0%, #fff8e6 100%);
+  box-shadow: 0 14px 36px rgba(103, 75, 20, .10);
 }
-.single-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; font-size: 16px; }
-.single-tools { display: inline-flex; align-items: center; gap: 10px; }
-.single-sheet .p-stem { font-size: 24px; line-height: 2; }
-.single-sheet .p-opts { font-size: 21px; line-height: 2.2; }
-.single-sheet .p-extra { font-size: 20px; line-height: 1.8; }
-.single-sheet .p-imgs img { max-height: 340px; }
-.single-nav { display: flex; justify-content: center; gap: 16px; margin-top: 36px; }
+.sheet-inner { padding: 36px 48px 42px; }
+.single-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
+.head-left { display: flex; align-items: center; gap: 12px; }
+.q-badge {
+  display: inline-block; padding: 8px 18px; border-radius: 12px; white-space: nowrap;
+  background: linear-gradient(135deg, #409eff, #1d66c4); color: #fff;
+  font-family: 'Microsoft YaHei', sans-serif; font-size: 17px; font-weight: 700;
+  box-shadow: 0 6px 14px rgba(64, 158, 255, .25);
+}
+.head-title { font-family: 'Microsoft YaHei', sans-serif; font-size: 15px; font-weight: 600; color: #5a4632; }
+.single-tools { display: inline-flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 12px; color: #6b7280; }
+.progress-chip {
+  padding: 5px 12px; border-radius: 999px; background: #fff; color: #409eff;
+  border: 1px solid #cfe3ff; font-weight: 700;
+}
+.head-rule {
+  height: 4px; margin: 20px 0 26px; border-radius: 4px;
+  background: linear-gradient(90deg, #409eff 0%, #67c23a 45%, #e6a23c 100%);
+  box-shadow: 0 2px 8px rgba(64, 158, 255, .2);
+}
+.single-sheet .p-stem { margin: 0; line-height: 1.95; font-size: 24px; font-weight: 600; color: #1f2329; }
+.single-sheet .p-opts { margin: 18px 0 0; color: #333; font-size: 20px; line-height: 2.1; }
+.single-sheet .p-opts span { display: inline-block; margin: 0 18px 6px 0; padding: 2px 12px; border-radius: 10px; background: rgba(255, 255, 255, .65); }
+.p-imgs { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 18px; }
+.single-sheet .p-imgs img {
+  max-width: 320px; max-height: 300px; border: 1px solid #eadfc4; border-radius: 10px;
+  box-shadow: 0 4px 12px rgba(90, 60, 10, .08);
+}
+.single-sheet .p-extra {
+  margin: 26px 0 0; padding: 16px 20px; border-radius: 12px;
+  background: rgba(192, 0, 0, .05); border-left: 4px solid #c00000;
+  font-size: 18px; line-height: 1.8;
+}
+.single-sheet .p-extra-empty { color: #909399; background: #f5f7fa; border-left-color: #c0c4cc; }
+.single-nav { display: flex; justify-content: center; gap: 18px; margin-top: 36px; }
 
-/* 单题模式全屏：铺满屏幕、黑体超大字号、内容垂直居中；超出屏幕自动出滚动条 */
-.single-sheet:fullscreen {
-  max-width: none; width: 100vw; height: 100vh;
-  padding: 4vh 9vw; box-shadow: none;
-  display: flex; flex-direction: column;
-  overflow-y: auto;
-  background: linear-gradient(180deg, #fffef5 0%, #fff6d9 100%);
+/* 全屏：auto margin 让内容整体居中；超出一屏时仍可正常滚动 */
+.paper-sheet.single-sheet:fullscreen {
+  width: 100vw; height: 100vh; max-width: none; min-height: 0; padding: 3vh 5vw;
+  border: 0; border-radius: 0; box-shadow: none; overflow: auto;
+  display: flex; align-items: stretch; justify-content: center;
+  background:
+    radial-gradient(circle at 20% 15%, rgba(64, 158, 255, .14), transparent 38%),
+    radial-gradient(circle at 82% 80%, rgba(230, 162, 60, .18), transparent 42%),
+    linear-gradient(135deg, #f4f8ff 0%, #fff9e8 100%);
   font-family: '黑体', SimHei, 'Microsoft YaHei', sans-serif;
 }
-/* 内容不足一屏时上下 margin:auto 实现垂直居中；超出一屏时自动撑开并滚动 */
-.single-sheet:fullscreen > .single-head { margin-top: auto; }
-.single-sheet:fullscreen > .single-nav { margin-bottom: auto; }
-.single-sheet:fullscreen .single-head { font-size: 24px; margin-bottom: 32px; }
-.single-sheet:fullscreen .single-tools .el-switch__label { font-size: 22px; }
+.single-sheet:fullscreen .sheet-inner {
+  width: min(100%, 1320px); margin: auto; padding: 5vh 5vw;
+  position: relative; overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, .9); border-radius: 28px;
+  background: rgba(255, 254, 248, .96);
+  box-shadow: 0 30px 80px rgba(50, 70, 110, .22), inset 0 1px 0 rgba(255, 255, 255, .9);
+  backdrop-filter: blur(6px);
+}
+.single-sheet:fullscreen .sheet-inner::before {
+  content: ''; position: absolute; left: 0; right: 0; top: 0; height: 8px;
+  background: linear-gradient(90deg, #409eff, #67c23a, #e6a23c, #f56c6c);
+}
+.single-sheet:fullscreen .single-head { align-items: center; }
+.single-sheet:fullscreen .head-title { font-size: clamp(18px, 1.6vw, 26px); }
+.single-sheet:fullscreen .q-badge { font-size: clamp(20px, 1.8vw, 30px); padding: 10px 24px; }
+.single-sheet:fullscreen .progress-chip { font-size: clamp(13px, 1.1vw, 18px); padding: 7px 16px; }
+.single-sheet:fullscreen .single-tools .el-switch__label { font-size: clamp(13px, 1.1vw, 18px); }
 .single-sheet:fullscreen .single-tools .el-switch { --el-switch-on-color: #67C23A; }
-.single-sheet:fullscreen .p-stem { font-size: 42px; line-height: 1.8; font-weight: 700; }
-.single-sheet:fullscreen .p-opts { font-size: 36px; line-height: 1.9; }
-.single-sheet:fullscreen .p-extra { font-size: 32px; line-height: 1.7; }
-.single-sheet:fullscreen .p-imgs { text-align: center; }
-.single-sheet:fullscreen .p-imgs img { max-height: 38vh; max-width: 100%; }
-.single-sheet:fullscreen .single-nav { margin-top: 44px; }
-.single-sheet:fullscreen .single-nav .el-button { font-size: 18px; padding: 14px 32px; }
+.single-sheet:fullscreen .head-rule { height: 5px; margin: 3vh 0 4vh; }
+.single-sheet:fullscreen .p-stem {
+  font-size: clamp(30px, 3.2vw, 54px); line-height: 1.75; font-weight: 700;
+  text-align: center; letter-spacing: .5px;
+}
+.single-sheet:fullscreen .p-opts {
+  margin-top: 4vh; text-align: center; font-size: clamp(24px, 2.3vw, 38px); line-height: 1.9;
+}
+.single-sheet:fullscreen .p-opts span {
+  margin: 0 20px 12px; padding: 10px 22px; border-radius: 16px;
+  background: #fffaf0; border: 1px solid #f0dfae; box-shadow: 0 4px 12px rgba(120, 90, 20, .06);
+}
+.single-sheet:fullscreen .p-imgs { justify-content: center; margin-top: 4vh; }
+.single-sheet:fullscreen .p-imgs img { max-height: 38vh; max-width: min(100%, 720px); }
+.single-sheet:fullscreen .p-extra {
+  display: table; margin: 4vh auto 0; padding: 18px 30px; border-radius: 18px;
+  font-size: clamp(22px, 2vw, 34px); text-align: center;
+  background: rgba(192, 0, 0, .06); border: 1px solid rgba(192, 0, 0, .16);
+  box-shadow: 0 8px 20px rgba(192, 0, 0, .08);
+}
+.single-sheet:fullscreen .p-extra-empty { color: #909399; background: #f5f7fa; border-color: #e4e7ed; box-shadow: none; }
+.single-sheet:fullscreen .single-nav { margin: 5vh auto 0; gap: 24px; }
+.single-sheet:fullscreen .single-nav .el-button {
+  font-size: 18px; padding: 14px 32px; border-radius: 12px;
+  box-shadow: 0 6px 16px rgba(64, 158, 255, .16);
+}
 .preview-bar { display: flex; align-items: center; gap: 14px; margin-bottom: 12px; flex-wrap: wrap; }
 .paper-sheet {
   max-width: 820px; margin: 0 auto; background: #fff; color: #111;
@@ -514,6 +583,8 @@ onMounted(load)
 @media print {
   .no-print { display: none !important; }
   .paper-sheet { box-shadow: none; margin: 0; max-width: none; padding: 0; }
+  .paper-sheet.single-sheet { border: 0; border-radius: 0; background: #fff; }
+  .sheet-inner { padding: 0; }
 }
 </style>
 
