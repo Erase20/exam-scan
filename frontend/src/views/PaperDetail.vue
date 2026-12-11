@@ -542,10 +542,10 @@ onMounted(load)
 .single-sheet:fullscreen .head-rule { height: 5px; margin: 3vh 0 4vh; }
 .single-sheet:fullscreen .p-stem {
   font-size: clamp(30px, 3.2vw, 54px); line-height: 1.75; font-weight: 700;
-  text-align: center; letter-spacing: .5px;
+  text-align: left; letter-spacing: .5px;
 }
 .single-sheet:fullscreen .p-opts {
-  margin-top: 4vh; text-align: center; font-size: clamp(24px, 2.3vw, 38px); line-height: 1.9;
+  margin-top: 4vh; text-align: left; font-size: clamp(24px, 2.3vw, 38px); line-height: 1.9;
 }
 .single-sheet:fullscreen .p-opts span {
   margin: 0 20px 12px; padding: 10px 22px; border-radius: 16px;
@@ -554,8 +554,8 @@ onMounted(load)
 .single-sheet:fullscreen .p-imgs { justify-content: center; margin-top: 4vh; }
 .single-sheet:fullscreen .p-imgs img { max-height: 38vh; max-width: min(100%, 720px); }
 .single-sheet:fullscreen .p-extra {
-  display: table; margin: 4vh auto 0; padding: 18px 30px; border-radius: 18px;
-  font-size: clamp(22px, 2vw, 34px); text-align: center;
+  display: block; margin: 4vh 0 0; padding: 18px 30px; border-radius: 18px;
+  font-size: clamp(22px, 2vw, 34px); text-align: left;
   background: rgba(192, 0, 0, .06); border: 1px solid rgba(192, 0, 0, .16);
   box-shadow: 0 8px 20px rgba(192, 0, 0, .08);
 }
