@@ -53,6 +53,9 @@
           <el-button type="primary" :disabled="!selection.length" @click="openAddToPaper">
             加入试卷{{ selection.length ? `（${selection.length}）` : '' }}
           </el-button>
+          <el-button type="warning" plain :disabled="!selection.length" @click="openBatchCourseNo">
+            批量设置课号{{ selection.length ? `（${selection.length}）` : '' }}
+          </el-button>
           <el-button @click="exportBank(true)" :loading="expLoading">导出选中</el-button>
           <el-button type="primary" plain @click="exportBank(false)" :loading="expLoading">导出全部</el-button>
           <el-button type="danger" plain @click="openClear">清空题库</el-button>
@@ -120,11 +123,13 @@
         <el-table-column prop="createTime" label="入库时间" width="145" sortable="custom">
           <template #default="{ row }">{{ fmtTime(row.createTime) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="220">
+        <el-table-column label="操作" width="380">
           <template #default="{ row }">
             <el-button size="small" type="warning" @click.stop="startEdit(row)">编辑</el-button>
             <el-button size="small" @click.stop="openDetail(row)">详情</el-button>
             <el-button size="small" type="primary" @click.stop="findSim(row)">相似题</el-button>
+            <el-button size="small" plain @click.stop="copyQuestionLink(row)">复制链接</el-button>
+            <el-button size="small" type="success" plain @click.stop="openQuestionLink(row)">独立打开</el-button>
             <el-popconfirm title="确认删除该题？删除后将从题库移除" @confirm="del(row.id)">
               <template #reference><el-button size="small" type="danger">删除</el-button></template>
             </el-popconfirm>
@@ -248,6 +253,18 @@
         <el-button @click="addToPaperDlg = false">取消</el-button>
         <el-button type="primary" :loading="addLoading" :disabled="addTarget === 'exist' ? !addPaperId : !newPaper.title.trim()"
                    @click="doAddToPaper">确认加入</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 批量设置课号 -->
+    <el-dialog v-model="courseNoDlg" title="批量设置课号" width="440px" :close-on-click-modal="false" append-to-body>
+      <div style="margin-bottom:10px;font-size:13px;color:#606266">
+        将为已选的 <b style="color:#409EFF">{{ selection.length }}</b> 道题统一设置课号；留空则批量清空课号。
+      </div>
+      <el-input v-model="batchCourseNo" maxlength="64" placeholder="例如 K03 / 第3课 / 3" clearable />
+      <template #footer>
+        <el-button @click="courseNoDlg = false">取消</el-button>
+        <el-button type="primary" :loading="batchCourseLoading" @click="doBatchCourseNo">确认设置</el-button>
       </template>
     </el-dialog>
 
@@ -410,6 +427,8 @@ const GRADE_OPTS = ['一年级','二年级','三年级','四年级','五年级',
 const q = reactive({ page: 1, size: 10, keyword: '', qType: '', subject: '', grade: '', difficulty: null, sortBy: '', sortOrder: '', courseNo: [], courseNoEmpty: false })
 const rows = ref([]); const total = ref(0); const loading = ref(false)
 const drawer = ref(false); const cur = ref(null); const simOfCur = ref([])
+// 打开抽屉时固定一份导航顺序：保存后即使题目因筛选/排序变化离开当前页，也能继续上一题/下一题
+const navIds = ref([])
 const simText = ref(false); const simInput = ref(''); const simResults = ref([]); const simLoading = ref(false)
 const typeLabel = t => Q_TYPE_LABELS[t] || t
 const fmtTime = t => (t || '').slice(0, 16)
@@ -449,8 +468,16 @@ function buildForm(row) {
   }
 }
 
-function startEdit(row) {
-  cur.value = row || cur.value
+function snapshotNav() {
+  if (rows.value.length) navIds.value = rows.value.map(r => r.id)
+  else if (cur.value?.id != null && !navIds.value.includes(cur.value.id)) navIds.value = [cur.value.id]
+}
+
+function startEdit(row, keepNav = false) {
+  if (row) {
+    cur.value = row
+    if (!keepNav) snapshotNav()
+  }
   if (!cur.value) return
   form.value = buildForm(cur.value)
   optRows.value = parseOpts(cur.value.options)
@@ -461,7 +488,7 @@ function startEdit(row) {
 }
 function switchEdit() {
   if (!cur.value) return
-  startEdit(cur.value)
+  startEdit(cur.value, true)
 }
 function cancelEdit() {
   editMode.value = false
@@ -516,14 +543,18 @@ async function saveEdit() {
       // 手动题 seq=0，排在列表最前：回到第 1 页就能看到
       q.page = 1
       await load()
-      const fresh = rows.value.find(r => r.id === saved.id)
-      if (fresh) cur.value = fresh
-      else drawer.value = false
+      navIds.value = rows.value.map(r => r.id)
+      if (!navIds.value.includes(saved.id)) navIds.value.unshift(saved.id)
+      cur.value = { ...(cur.value || {}), ...saved }
+      if (!rows.value.some(r => r.id === saved.id)) drawer.value = false
     } else {
       const savedId = form.value.id
       await load()
-      const fresh = rows.value.find(r => r.id === savedId)
-      if (fresh) cur.value = fresh
+      // 若改动后不再符合当前筛选/排序，rows 里找不到该题；仍用保存结果更新 cur，
+      // 保持 navIdx 有效，避免「保存后上一题/下一题失效」。
+      const fresh = rows.value.find(r => r.id === savedId) || saved
+      cur.value = { ...(cur.value || {}), ...fresh }
+      if (!navIds.value.includes(savedId)) navIds.value = [savedId, ...navIds.value]
     }
   } catch (e) {
     ElMessage.error('保存失败：' + (e?.message || e))
@@ -548,10 +579,10 @@ async function saveCourseNo(row) {
 }
 
 // ---------- 上一题 / 下一题导航 ----------
-// 按当前搜索/排序结果顺序在题目间切换，到页边界时自动翻页；
+// 以打开抽屉时的列表快照为导航顺序，到页边界时自动翻页；
 // 编辑中未保存的修改会先询问「保存并切换」还是「放弃修改」。
 const navIdx = computed(() =>
-  cur.value?.id == null ? -1 : rows.value.findIndex(r => r.id === cur.value.id))
+  cur.value?.id == null ? -1 : navIds.value.indexOf(cur.value.id))
 
 function eqNum(a, b) {
   return (a == null ? null : Number(a)) === (b == null ? null : Number(b))
@@ -577,9 +608,11 @@ function isDirty() {
     || images.value.join(',') !== imgList(c.imagePath).join(',')
 }
 
+async function fetchQuestion(id) {
+  return await http.get(`/question/${id}`).catch(() => rows.value.find(r => r.id === id) || null)
+}
+
 async function gotoQuestion(targetId) {
-  let target = rows.value.find(r => r.id === targetId)
-  if (!target) return
   if (isDirty()) {
     try {
       await ElMessageBox.confirm('当前题目的修改尚未保存，是否保存后再切换？', '未保存的修改', {
@@ -594,7 +627,12 @@ async function gotoQuestion(targetId) {
       // 「放弃修改」：继续切换
     }
   }
-  target = rows.value.find(r => r.id === targetId) || target
+  // 始终按 id 取最新题目：目标题可能已因保存而被筛出当前页，rows 里不再有它
+  const target = await fetchQuestion(targetId)
+  if (!target) {
+    ElMessage.error('题目已不存在')
+    return
+  }
   cur.value = target
   if (editMode.value && !isCreate.value) {
     form.value = buildForm(target)
@@ -606,25 +644,29 @@ async function gotoQuestion(targetId) {
 }
 
 async function goNext() {
-  const i = navIdx.value
+  const ids = navIds.value.length ? navIds.value : rows.value.map(r => r.id)
+  const i = cur.value?.id == null ? -1 : ids.indexOf(cur.value.id)
   if (i < 0) return
-  if (i < rows.value.length - 1) return gotoQuestion(rows.value[i + 1].id)
+  if (i < ids.length - 1) return gotoQuestion(ids[i + 1])
   if (q.page < Math.ceil(total.value / q.size)) {
     q.page += 1
     await load()
-    if (rows.value.length) return gotoQuestion(rows.value[0].id)
+    navIds.value = rows.value.map(r => r.id)
+    if (navIds.value.length) return gotoQuestion(navIds.value[0])
   }
   ElMessage.info('已经是最后一题')
 }
 
 async function goPrev() {
-  const i = navIdx.value
+  const ids = navIds.value.length ? navIds.value : rows.value.map(r => r.id)
+  const i = cur.value?.id == null ? -1 : ids.indexOf(cur.value.id)
   if (i < 0) return
-  if (i > 0) return gotoQuestion(rows.value[i - 1].id)
+  if (i > 0) return gotoQuestion(ids[i - 1])
   if (q.page > 1) {
     q.page -= 1
     await load()
-    if (rows.value.length) return gotoQuestion(rows.value[rows.value.length - 1].id)
+    navIds.value = rows.value.map(r => r.id)
+    if (navIds.value.length) return gotoQuestion(navIds.value[navIds.value.length - 1])
   }
   ElMessage.info('已经是第一题')
 }
@@ -673,12 +715,14 @@ function onSortChange({ prop, order }) {
 
 async function openDetail(row) {
   cur.value = row
+  snapshotNav()
   drawer.value = true
   simOfCur.value = await http.get(`/question/${row.id}/similar?topK=5`).catch(() => [])
 }
 
 async function findSim(row) {
   cur.value = row
+  snapshotNav()
   simOfCur.value = await http.get(`/question/${row.id}/similar?topK=5`).catch(() => [])
   drawer.value = true
 }
@@ -698,6 +742,62 @@ async function del(id) {
 }
 
 const selection = ref([])
+
+// ---------- 独立题目链接 ----------
+function questionUrl(row) {
+  return `${window.location.origin}/question/${row.id}`
+}
+async function copyQuestionLink(row) {
+  const url = questionUrl(row)
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(url)
+    } else {
+      const ta = document.createElement('textarea')
+      ta.value = url
+      ta.style.position = 'fixed'
+      ta.style.opacity = '0'
+      document.body.appendChild(ta)
+      ta.select()
+      document.execCommand('copy')
+      document.body.removeChild(ta)
+    }
+    ElMessage.success('题目链接已复制')
+  } catch (e) {
+    ElMessage.error('复制失败，请手动复制：' + url)
+  }
+}
+function openQuestionLink(row) {
+  window.open(questionUrl(row), '_blank')
+}
+
+// ---------- 批量设置课号 ----------
+const courseNoDlg = ref(false); const batchCourseNo = ref(''); const batchCourseLoading = ref(false)
+function openBatchCourseNo() {
+  if (!selection.value.length) return
+  batchCourseNo.value = ''
+  courseNoDlg.value = true
+}
+async function doBatchCourseNo() {
+  if (!selection.value.length) return
+  batchCourseLoading.value = true
+  try {
+    const r = await http.post('/question/batch-update-course-no', {
+      ids: selection.value.map(s => s.id),
+      courseNo: batchCourseNo.value.trim(),
+    })
+    ElMessage.success(batchCourseNo.value.trim()
+      ? `已设置 ${r.updated} 道题的课号`
+      : `已清空 ${r.updated} 道题的课号`)
+    courseNoDlg.value = false
+    selection.value = []
+    await Promise.all([load(), loadCourseNos()])
+  } catch (e) {
+    ElMessage.error('批量设置课号失败：' + (e?.message || e))
+  } finally {
+    batchCourseLoading.value = false
+  }
+}
 
 // ---------- 批量加入试卷 ----------
 const addToPaperDlg = ref(false); const addTarget = ref('exist')

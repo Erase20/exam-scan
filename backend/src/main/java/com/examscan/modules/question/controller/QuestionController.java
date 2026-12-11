@@ -22,6 +22,7 @@ import java.util.Set;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 
@@ -145,6 +146,45 @@ public class QuestionController {
             questionMapper.deleteByIds(ids);
         }
         return R.ok();
+    }
+
+    /**
+     * 批量设置课号（仅更新 course_no，不改动题目其他字段）。
+     * courseNo 传空字符串表示批量清空课号。
+     */
+    @PostMapping("/batch-update-course-no")
+    public R<Map<String, Object>> batchUpdateCourseNo(@RequestBody Map<String, Object> body) {
+        String courseNo = body.get("courseNo") == null ? "" : String.valueOf(body.get("courseNo")).trim();
+        if (courseNo.length() > 64) {
+            throw new BizException("课号不能超过 64 个字符");
+        }
+        LinkedHashSet<Long> ids = new LinkedHashSet<>();
+        Object rawIds = body.get("ids");
+        if (rawIds instanceof Iterable<?>) {
+            for (Object item : (Iterable<?>) rawIds) {
+                if (item == null) continue;
+                try {
+                    ids.add(item instanceof Number
+                            ? ((Number) item).longValue()
+                            : Long.valueOf(String.valueOf(item).trim()));
+                } catch (NumberFormatException ignored) {
+                    // 忽略非法 id
+                }
+            }
+        }
+        if (ids.isEmpty()) {
+            throw new BizException("请先选择要设置的题目");
+        }
+        int updated = 0;
+        for (Long id : ids) {
+            Question patch = new Question();
+            patch.setId(id);
+            patch.setCourseNo(courseNo);
+            updated += questionMapper.updateById(patch);
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("updated", updated);
+        return R.ok(result);
     }
 
     /** 题库去重预览：按题干+选项分组，返回重复组及保留建议（不改动数据） */

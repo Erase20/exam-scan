@@ -7,6 +7,7 @@ const router = createRouter({
     { path: '/', component: () => import('../views/Dashboard.vue') },
     { path: '/scan', component: () => import('../views/ScanView.vue') },
     { path: '/questions', component: () => import('../views/QuestionBank.vue') },
+    { path: '/question/:id', component: () => import('../views/QuestionView.vue') },
     { path: '/import', component: () => import('../views/DocumentImport.vue') },
     { path: '/papers', component: () => import('../views/PaperBuilder.vue') },
     { path: '/papers/:id', component: () => import('../views/PaperDetail.vue') },
