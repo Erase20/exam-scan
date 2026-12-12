@@ -85,7 +85,7 @@ const opts = computed(() => {
 
 const stemHtml = computed(() => {
   if (!q.value) return ''
-  let stem = escHtml(q.value.stem || '').trim()
+  let stem = escHtml(q.value.stem || '')
   if (!showAnswer.value) return stem
   const answers = splitAnswers(q.value.answer)
   if (!answers.length || !canFill(q.value.qType)) return stem
@@ -203,9 +203,9 @@ onBeforeUnmount(() => document.removeEventListener('fullscreenchange', onFsChang
   background: linear-gradient(90deg, #409eff 0%, #67c23a 45%, #e6a23c 100%);
   box-shadow: 0 2px 8px rgba(64, 158, 255, .2);
 }
-.p-stem { margin: 0; line-height: 1.95; font-size: 24px; font-weight: 600; color: #1f2329; }
+.p-stem { margin: 0; line-height: 1.95; font-size: 24px; font-weight: 600; color: #1f2329; white-space: pre-wrap; word-break: break-word; }
 .p-opts { margin: 18px 0 0; color: #333; font-size: 20px; line-height: 2.1; }
-.p-opts span { display: inline-block; margin: 0 18px 6px 0; padding: 2px 12px; border-radius: 10px; background: rgba(255, 255, 255, .65); }
+.p-opts span { display: inline-block; margin: 0 18px 6px 0; padding: 2px 12px; border-radius: 10px; background: rgba(255, 255, 255, .65); white-space: pre-wrap; word-break: break-word; }
 .p-imgs { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 18px; }
 .p-imgs img {
   max-width: 320px; max-height: 300px; border: 1px solid #eadfc4; border-radius: 10px;
@@ -214,7 +214,7 @@ onBeforeUnmount(() => document.removeEventListener('fullscreenchange', onFsChang
 .p-extra {
   margin: 26px 0 0; padding: 16px 20px; border-radius: 12px;
   background: rgba(192, 0, 0, .05); border-left: 4px solid #c00000;
-  color: #c00000; font-size: 18px; line-height: 1.8;
+  color: #c00000; font-size: 18px; line-height: 1.8; white-space: pre-wrap; word-break: break-word;
 }
 .p-extra-empty { color: #909399; background: #f5f7fa; border-left-color: #c0c4cc; }
 

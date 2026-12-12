@@ -368,7 +368,7 @@
           <el-descriptions :column="1" border size="small">
             <el-descriptions-item label="题号">{{ cur.qNo }}</el-descriptions-item>
             <el-descriptions-item label="题型">{{ typeLabel(cur.qType) }}</el-descriptions-item>
-            <el-descriptions-item label="题干">{{ cur.stem }}</el-descriptions-item>
+            <el-descriptions-item label="题干"><div class="preserve-space">{{ cur.stem }}</div></el-descriptions-item>
             <el-descriptions-item v-if="cur.hasImage === 1 && imgList(cur.imagePath).length" label="配图">
               <div style="display:flex;flex-wrap:wrap;gap:8px">
                 <el-image v-for="(u, i) in imgList(cur.imagePath)" :key="i" :src="u"
@@ -378,10 +378,10 @@
               </div>
             </el-descriptions-item>
             <el-descriptions-item v-if="optList.length" label="选项">
-              <div v-for="o in optList" :key="o.key">{{ o.key }}. {{ o.content }}</div>
+              <div v-for="o in optList" :key="o.key" class="preserve-space">{{ o.key }}. {{ o.content }}</div>
             </el-descriptions-item>
-            <el-descriptions-item label="答案">{{ cur.answer || '（暂无）' }}</el-descriptions-item>
-            <el-descriptions-item label="解析">{{ cur.analysis || '（暂无）' }}</el-descriptions-item>
+            <el-descriptions-item label="答案"><div class="preserve-space">{{ cur.answer || '（暂无）' }}</div></el-descriptions-item>
+            <el-descriptions-item label="解析"><div class="preserve-space">{{ cur.analysis || '（暂无）' }}</div></el-descriptions-item>
             <el-descriptions-item label="知识点">{{ cur.knowledge || '（暂无）' }}</el-descriptions-item>
             <el-descriptions-item label="课号">{{ cur.courseNo || '（未设置）' }}</el-descriptions-item>
             <el-descriptions-item label="入库时间">{{ fmtTime(cur.createTime) }}</el-descriptions-item>
@@ -997,4 +997,5 @@ onMounted(async () => {
 .img-item { display: flex; flex-direction: column; align-items: center; }
 .hint { font-size: 12px; color: #909399; margin-top: 6px; }
 .nav-pos { margin: 0 10px; font-size: 12px; color: #909399; }
+.preserve-space { white-space: pre-wrap; word-break: break-word; }
 </style>

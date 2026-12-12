@@ -182,7 +182,7 @@ const previewSections = computed(() => Object.entries(sections.value).map(([secN
     const answers = showAnswer.value
       ? splitAnswers(q.answer).map(a => q.qType === 'CHOICE' ? remapAns(row, a) : a)
       : []
-    let stem = escHtml(q.stem || '').trim()
+    let stem = escHtml(q.stem || '')
     let leftover = []
     if (answers.length && canFill(q.qType)) {
       let i = 0
@@ -575,10 +575,11 @@ onMounted(load)
 .p-sub, .p-info { text-align: center; font-size: 13px; margin: 4px 0; color: #222; }
 .p-sec-head { font-size: 15px; font-weight: 700; margin: 20px 0 8px; }
 .p-q { margin-bottom: 12px; }
-.p-stem { line-height: 1.9; margin: 6px 0 2px; }
+.p-stem { line-height: 1.9; margin: 6px 0 2px; white-space: pre-wrap; word-break: break-word; }
 .p-opts { color: #333; margin: 2px 0 2px 24px; }
+.p-opts span { white-space: pre-wrap; word-break: break-word; }
 .p-imgs img { max-width: 300px; max-height: 240px; margin: 6px 8px 0 0; border: 1px solid #eee; }
-.p-extra { color: #c00000; font-size: 15px; margin: 2px 0 0 24px; }
+.p-extra { color: #c00000; font-size: 15px; margin: 2px 0 0 24px; white-space: pre-wrap; word-break: break-word; }
 
 @media print {
   .no-print { display: none !important; }
