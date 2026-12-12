@@ -112,7 +112,8 @@
         <el-table-column prop="courseNo" label="课号" width="130" sortable="custom">
           <template #default="{ row }">
             <el-input v-model="row.courseNo" size="small" placeholder="课号"
-                      @click.stop @change="saveCourseNo(row)" />
+                      @click.stop @change="saveCourseNo(row)"
+                      @keyup.enter="onCourseNoEnter(row, $event)" />
           </template>
         </el-table-column>
         <el-table-column label="难度" width="90">
@@ -419,7 +420,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, watch, onMounted } from 'vue'
+import { ref, reactive, computed, watch, onMounted, nextTick } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import http, { Q_TYPE_LABELS } from '../api'
 
@@ -565,17 +566,50 @@ async function saveEdit() {
 
 /** 列表内联更正课号：只提交 id + 课号，其余字段不传（不会被 updateById 清空） */
 async function saveCourseNo(row) {
+  const next = row.courseNo || ''
+  // Enter 会同时触发 keyup 与 change，这里用已保存值防止重复提交
+  if (row._savedCourseNo === next) return
   try {
     await http.post('/question', {
       id: row.id,
-      courseNo: row.courseNo || '',
+      courseNo: next,
     })
+    row._savedCourseNo = next
     ElMessage.success('课号已保存')
-    if (cur.value && cur.value.id === row.id) cur.value = { ...cur.value, courseNo: row.courseNo || '' }
+    if (cur.value && cur.value.id === row.id) cur.value = { ...cur.value, courseNo: next }
   } catch (e) {
     ElMessage.error('课号保存失败：' + (e?.message || e))
     await load()
   }
+}
+
+function focusCourseNoInput(input) {
+  if (!input) return
+  input.focus()
+  input.select?.()
+  input.scrollIntoView?.({ block: 'center', behavior: 'smooth' })
+}
+
+async function focusNextCourseNo(e) {
+  const tr = e.target?.closest?.('tr')
+  let input = tr?.nextElementSibling?.querySelector('input[placeholder="课号"]')
+  if (input) {
+    focusCourseNoInput(input)
+    return
+  }
+  // 当前页最后一题：翻到下一页并聚焦第一行课号
+  if (q.page < Math.ceil(total.value / q.size)) {
+    q.page += 1
+    await load()
+    await nextTick()
+    input = document.querySelector('input[placeholder="课号"]')
+    if (input) focusCourseNoInput(input)
+  }
+}
+
+async function onCourseNoEnter(row, e) {
+  await saveCourseNo(row)
+  await focusNextCourseNo(e)
 }
 
 // ---------- 上一题 / 下一题导航 ----------
@@ -700,7 +734,7 @@ async function load() {
   loading.value = true
   try {
     const d = await http.post('/question/search', { ...q })
-    rows.value = d.records || []
+    rows.value = (d.records || []).map(r => ({ ...r, _savedCourseNo: r.courseNo || '' }))
     total.value = Number(d.total || 0)
   } finally { loading.value = false }
 }
