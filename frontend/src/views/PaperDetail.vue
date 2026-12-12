@@ -182,7 +182,7 @@ const previewSections = computed(() => Object.entries(sections.value).map(([secN
     const answers = showAnswer.value
       ? splitAnswers(q.answer).map(a => q.qType === 'CHOICE' ? remapAns(row, a) : a)
       : []
-    let stem = escHtml(q.stem || '')
+    let stem = escHtml(q.stem || '').trim()
     let leftover = []
     if (answers.length && canFill(q.qType)) {
       let i = 0

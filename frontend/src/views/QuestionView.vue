@@ -85,7 +85,7 @@ const opts = computed(() => {
 
 const stemHtml = computed(() => {
   if (!q.value) return ''
-  let stem = escHtml(q.value.stem || '')
+  let stem = escHtml(q.value.stem || '').trim()
   if (!showAnswer.value) return stem
   const answers = splitAnswers(q.value.answer)
   if (!answers.length || !canFill(q.value.qType)) return stem

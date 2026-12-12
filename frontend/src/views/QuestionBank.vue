@@ -368,7 +368,7 @@
           <el-descriptions :column="1" border size="small">
             <el-descriptions-item label="题号">{{ cur.qNo }}</el-descriptions-item>
             <el-descriptions-item label="题型">{{ typeLabel(cur.qType) }}</el-descriptions-item>
-            <el-descriptions-item label="题干"><div class="preserve-space">{{ cur.stem }}</div></el-descriptions-item>
+            <el-descriptions-item label="题干"><div class="preserve-space">{{ trimStem(cur.stem) }}</div></el-descriptions-item>
             <el-descriptions-item v-if="cur.hasImage === 1 && imgList(cur.imagePath).length" label="配图">
               <div style="display:flex;flex-wrap:wrap;gap:8px">
                 <el-image v-for="(u, i) in imgList(cur.imagePath)" :key="i" :src="u"
@@ -433,6 +433,7 @@ const navIds = ref([])
 const simText = ref(false); const simInput = ref(''); const simResults = ref([]); const simLoading = ref(false)
 const typeLabel = t => Q_TYPE_LABELS[t] || t
 const fmtTime = t => (t || '').slice(0, 16)
+const trimStem = s => (s || '').trim()
 const imgList = p => (p || '').split(',').map(s => s.trim()).filter(Boolean)
 const courseNoOpts = ref([])
 async function loadCourseNos() {
