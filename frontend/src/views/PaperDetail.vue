@@ -38,7 +38,7 @@
 
       <!-- 单题模式：上下翻页逐题查看，答案跟随上方开关显隐 -->
       <div v-if="singleMode && curQ" ref="singleSheet" class="paper-sheet single-sheet">
-        <div class="sheet-inner">
+        <div class="sheet-inner" @dblclick="onPreviewDblClick($event, curQ.key)">
           <div class="single-head no-print">
             <div class="head-left">
               <span class="q-badge">{{ cnNum(curQ.secIdx) }}、{{ curQ.secName }}</span>
@@ -47,7 +47,7 @@
             <div class="single-tools">
               <el-switch v-model="showAnswer" active-text="显示答案" inactive-text="隐藏答案" />
               <span class="progress-chip">{{ singleIdx + 1 }} / {{ previewList.length }}</span>
-              <el-button size="small" type="primary" plain @click="editPreviewQuestion(curQ.key)">编辑本题</el-button>
+              <el-button link type="info" size="small" class="preview-edit-link" title="双击题目也可编辑" @click="editPreviewQuestion(curQ.key)">编辑</el-button>
               <el-button size="small" type="warning" plain @click="toggleFull">{{ isFull ? '退出全屏' : '⛶ 全屏显示' }}</el-button>
             </div>
           </div>
@@ -75,8 +75,8 @@
         <p class="p-info">班级：____________　姓名：____________　学号：____________　得分：________</p>
         <div v-for="(sec, si) in previewSections" :key="si" class="p-section">
           <h3 class="p-sec-head">{{ cnNum(si) }}、{{ sec.name }}（共 {{ sec.questions.length }} 小题，{{ sec.total }}分）</h3>
-          <div v-for="(q, qi) in sec.questions" :key="q.key" class="p-q">
-            <el-button class="q-edit-btn no-print" size="small" text type="primary" @click="editPreviewQuestion(q.key)">编辑本题</el-button>
+          <div v-for="(q, qi) in sec.questions" :key="q.key" class="p-q" @dblclick="onPreviewDblClick($event, q.key)">
+            <el-button class="q-edit-btn no-print" link type="info" size="small" title="双击题目也可编辑" @click="editPreviewQuestion(q.key)">编辑</el-button>
             <p class="p-stem"><b>{{ qi + 1 }}．</b><span v-html="q.stemHtml"></span></p>
             <div v-if="q.images.length" class="p-imgs">
               <img v-for="(u, i) in q.images" :key="i" :src="u" alt="">
@@ -387,6 +387,12 @@ function openEdit(row) {
   editVisible.value = true
 }
 
+/** 双击题干区域也可编辑；按钮、开关、输入框上的双击不触发 */
+function onPreviewDblClick(e, itemId) {
+  if (e.target?.closest?.('button, .el-switch, input, textarea, a')) return
+  editPreviewQuestion(itemId)
+}
+
 /** 预览页编辑母题：按试卷项 id 找到对应的题库题目 */
 function editPreviewQuestion(itemId) {
   const row = items.value.find(r => r.item?.id === itemId)
@@ -589,6 +595,10 @@ onMounted(load)
 .p-sub, .p-info { text-align: center; font-size: 13px; margin: 4px 0; color: #222; }
 .p-sec-head { font-size: 15px; font-weight: 700; margin: 20px 0 8px; }
 .p-q { position: relative; margin-bottom: 12px; padding-right: 72px; }
+.preview-edit-link, .q-edit-btn {
+  color: #909399 !important; font-weight: 400; opacity: .5;
+}
+.preview-edit-link:hover, .q-edit-btn:hover { color: #409eff !important; opacity: 1; }
 .q-edit-btn { position: absolute; right: 0; top: 0; }
 .p-stem { line-height: 1.9; margin: 6px 0 2px; white-space: pre-wrap; word-break: break-word; }
 .p-opts { color: #333; margin: 2px 0 2px 24px; }
