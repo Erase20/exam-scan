@@ -47,6 +47,7 @@
             <div class="single-tools">
               <el-switch v-model="showAnswer" active-text="显示答案" inactive-text="隐藏答案" />
               <span class="progress-chip">{{ singleIdx + 1 }} / {{ previewList.length }}</span>
+              <el-button size="small" type="primary" plain @click="editPreviewQuestion(curQ.key)">编辑本题</el-button>
               <el-button size="small" type="warning" plain @click="toggleFull">{{ isFull ? '退出全屏' : '⛶ 全屏显示' }}</el-button>
             </div>
           </div>
@@ -75,6 +76,7 @@
         <div v-for="(sec, si) in previewSections" :key="si" class="p-section">
           <h3 class="p-sec-head">{{ cnNum(si) }}、{{ sec.name }}（共 {{ sec.questions.length }} 小题，{{ sec.total }}分）</h3>
           <div v-for="(q, qi) in sec.questions" :key="q.key" class="p-q">
+            <el-button class="q-edit-btn no-print" size="small" text type="primary" @click="editPreviewQuestion(q.key)">编辑本题</el-button>
             <p class="p-stem"><b>{{ qi + 1 }}．</b><span v-html="q.stemHtml"></span></p>
             <div v-if="q.images.length" class="p-imgs">
               <img v-for="(u, i) in q.images" :key="i" :src="u" alt="">
@@ -385,7 +387,19 @@ function openEdit(row) {
   editVisible.value = true
 }
 
+/** 预览页编辑母题：按试卷项 id 找到对应的题库题目 */
+function editPreviewQuestion(itemId) {
+  const row = items.value.find(r => r.item?.id === itemId)
+  if (!row?.question) {
+    ElMessage.warning('未找到对应的题库题目')
+    return
+  }
+  editQuestion.value = row.question
+  editVisible.value = true
+}
+
 async function onQuestionSaved() {
+  // 预览状态与当前题号保持不变，只刷新试卷数据
   await load()
 }
 
@@ -574,7 +588,8 @@ onMounted(load)
 .p-title { text-align: center; font-size: 22px; font-weight: 700; margin: 0 0 10px; }
 .p-sub, .p-info { text-align: center; font-size: 13px; margin: 4px 0; color: #222; }
 .p-sec-head { font-size: 15px; font-weight: 700; margin: 20px 0 8px; }
-.p-q { margin-bottom: 12px; }
+.p-q { position: relative; margin-bottom: 12px; padding-right: 72px; }
+.q-edit-btn { position: absolute; right: 0; top: 0; }
 .p-stem { line-height: 1.9; margin: 6px 0 2px; white-space: pre-wrap; word-break: break-word; }
 .p-opts { color: #333; margin: 2px 0 2px 24px; }
 .p-opts span { white-space: pre-wrap; word-break: break-word; }
