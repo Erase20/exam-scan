@@ -4,6 +4,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.examscan.common.BizException;
 import com.examscan.common.R;
 import com.examscan.modules.grading.service.GradingService;
+import com.examscan.modules.paper.service.PaperService;
 import com.examscan.modules.question.dto.QuestionQuery;
 import com.examscan.modules.question.service.QuestionDedupService;
 import com.examscan.modules.question.entity.Question;
@@ -34,6 +35,7 @@ public class QuestionController {
     private final QuestionSearchService searchService;
     private final QuestionExportService exportService;
     private final QuestionMapper questionMapper;
+    private final PaperService paperService;
     private final GradingService gradingService;
     private final QuestionDedupService dedupService;
 
@@ -123,6 +125,12 @@ public class QuestionController {
         } else {
             Question old = questionMapper.selectById(q.getId());
             questionMapper.updateById(q);
+            String oldType = old == null || old.getQType() == null ? null : old.getQType().trim();
+            String newType = q.getQType() == null ? null : q.getQType().trim();
+            // 题型变更时，所有已组试卷中的该题都要移到对应大题
+            if (newType != null && !newType.isEmpty() && !newType.equals(oldType)) {
+                paperService.reclassifyQuestion(q.getId(), newType);
+            }
             boolean answerChanged = old != null && !java.util.Objects.equals(
                     old.getAnswer() == null ? "" : old.getAnswer().trim(),
                     q.getAnswer() == null ? "" : q.getAnswer().trim());

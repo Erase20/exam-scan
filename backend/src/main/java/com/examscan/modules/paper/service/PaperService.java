@@ -881,6 +881,36 @@ public class PaperService {
     }
 
     /**
+     * 题目题型变更时，同步更新所有已组试卷中该题的题型快照，并重排对应试卷的大题。
+     * 只处理传了新题型的保存请求，避免批量更正课号等局部更新误触发。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public int reclassifyQuestion(Long questionId, String newQType) {
+        if (questionId == null || newQType == null || newQType.isBlank()) {
+            return 0;
+        }
+        QuestionType type = QuestionType.of(newQType);
+        List<PaperItem> items = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
+                .eq(PaperItem::getQuestionId, questionId));
+        if (items.isEmpty()) {
+            return 0;
+        }
+        Set<Long> paperIds = new LinkedHashSet<>();
+        for (PaperItem it : items) {
+            if (!type.name().equals(it.getQType())) {
+                it.setQType(type.name());
+                it.setSectionName(type.getLabel());
+                itemMapper.updateById(it);
+            }
+            paperIds.add(it.getPaperId());
+        }
+        for (Long paperId : paperIds) {
+            reorderPaper(paperId);
+        }
+        return items.size();
+    }
+
+    /**
      * 把所有试卷的大题按固定顺序（填空→判断→选择→解答→实验探究→作图→计算→其他）重排，
      * 并重新生成对应的答题卡，使全局大题顺序统一。
      *
