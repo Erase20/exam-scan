@@ -10,16 +10,15 @@
     <div class="page-card">
       <el-table :data="sheets" size="small" @selection-change="s => (selected = s)">
         <el-table-column type="selection" width="42" />
-        <el-table-column prop="id" label="ID" width="60" />
-        <el-table-column prop="title" label="标题" />
-        <el-table-column prop="paperId" label="试卷ID" width="90" />
-        <el-table-column prop="pageCount" label="页数" width="70" />
-        <el-table-column prop="markerCount" label="定位点" width="80" />
-        <el-table-column prop="createTime" label="生成时间" width="160" />
-        <el-table-column label="操作" width="510">
+        <el-table-column prop="id" label="ID" width="60" sortable />
+        <el-table-column prop="title" label="标题" sortable />
+        <el-table-column prop="paperId" label="试卷ID" width="90" sortable />
+        <el-table-column prop="pageCount" label="页数" width="70" sortable />
+        <el-table-column prop="markerCount" label="定位点" width="80" sortable />
+        <el-table-column prop="createTime" label="生成时间" width="160" sortable />
+        <el-table-column label="操作" width="430">
           <template #default="{ row }">
             <el-button size="small" type="primary" @click="preview(row.id)">预览</el-button>
-            <el-button size="small" type="warning" plain @click="regenerate(row)">重新排版</el-button>
             <el-button size="small" type="success" @click="openAnswers(row)">设置答案</el-button>
             <el-button size="small" @click="printSheet(row)">打印</el-button>
             <el-button size="small" type="primary" plain @click="downloadPdf(row)">下载PDF</el-button>
@@ -134,23 +133,10 @@ async function load() {
 }
 
 function preview(id) {
-  // 加时间戳，重新排版后打开预览不会命中浏览器里的旧图缓存
+  // 加时间戳，避免浏览器命中旧预览图缓存
   previewUrl.value = `/api/answer-sheet/${id}/image?scale=2&t=${Date.now()}`
   curTitle.value = '答题卡预览'
   dlg.value = true
-}
-
-/* 按最新规则重排已有答题卡：解答大题至少 4 条横线，标题与标准答案保留 */
-async function regenerate(row) {
-  try {
-    await ElMessageBox.confirm(
-      '将按最新规则重新排版该答题卡（每道解答大题至少 4 条横线），标题与已设置的标准答案会保留。',
-      '重新排版', { type: 'warning', confirmButtonText: '重新排版', cancelButtonText: '取消' })
-  } catch { return }
-  const s = await http.post(`/answer-sheet/${row.id}/regenerate`)
-  row.pageCount = s?.pageCount || row.pageCount
-  ElMessage.success('已重新排版，请重新预览或打印')
-  await load()
 }
 
 /* 下载按 A4 分页的多页 PDF：每页答题卡对应一张 A4，直接打印不串页 */
