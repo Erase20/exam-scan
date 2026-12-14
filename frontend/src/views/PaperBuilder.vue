@@ -222,7 +222,7 @@
           </template>
         </el-popconfirm>
       </div>
-      <el-table :data="filteredPapers" size="small" default-sort="{ prop: 'title', order: 'ascending' }" @selection-change="s => (paperSel = s)">
+      <el-table :data="filteredPapers" size="small" @selection-change="s => (paperSel = s)">
         <el-table-column type="selection" width="42" />
         <el-table-column prop="id" label="ID" width="60" />
         <el-table-column prop="title" label="标题" sortable>
@@ -436,10 +436,14 @@ const folders = ref([])
 const curFolder = ref('all')   // 'all'=全部 | 'none'=未分类 | 文件夹id（后端返回的是字符串，兼容数字）
 // 只有当前选中的是真实文件夹时才允许删除；后端 id 为字符串，不能按 typeof number 判断
 const currentFolder = computed(() => folders.value.find(f => String(f.id) === String(curFolder.value)) || null)
-const filteredPapers = computed(() => papers.value.filter(p =>
-  curFolder.value === 'all' ||
-  (curFolder.value === 'none' ? p.folderId == null : String(p.folderId) === String(curFolder.value))
-))
+const filteredPapers = computed(() => papers.value
+  .filter(p =>
+    curFolder.value === 'all' ||
+    (curFolder.value === 'none' ? p.folderId == null : String(p.folderId) === String(curFolder.value))
+  )
+  .slice()
+  .sort((a, b) => String(a.title || '').localeCompare(String(b.title || ''), 'zh-CN', { numeric: true }))
+)
 
 async function loadFolders() {
   folders.value = await http.get('/paper/folders').catch(() => [])
