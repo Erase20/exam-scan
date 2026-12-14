@@ -222,7 +222,7 @@
           </template>
         </el-popconfirm>
       </div>
-      <el-table :data="filteredPapers" size="small" @selection-change="s => (paperSel = s)">
+      <el-table :data="filteredPapers" size="small" default-sort="{ prop: 'title', order: 'ascending' }" @selection-change="s => (paperSel = s)">
         <el-table-column type="selection" width="42" />
         <el-table-column prop="id" label="ID" width="60" />
         <el-table-column prop="title" label="标题" sortable>
