@@ -103,6 +103,19 @@
         <el-table-column label="选项" width="70">
           <template #default="{ row }">{{ (row.options || []).length || '-' }}</template>
         </el-table-column>
+        <el-table-column label="配图" width="76">
+          <template #default="{ row }">
+            <el-image v-if="imgList(row.imagePath).length" :src="imgList(row.imagePath)[0]"
+                      :preview-src-list="imgList(row.imagePath)" preview-teleported fit="cover"
+                      style="width:40px;height:40px;border-radius:3px;border:1px solid #eee" />
+            <span v-else style="color:#c0c4cc;font-size:12px">无</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="课号" width="120">
+          <template #default="{ row }">
+            <el-input v-model="row.courseNo" size="small" placeholder="课号" @change="saveCourseNo(row)" />
+          </template>
+        </el-table-column>
         <el-table-column label="答案" width="120">
           <template #default="{ row }">
             <el-input v-model="row.answer" size="small" :disabled="confirmed" />
@@ -121,10 +134,16 @@
                              controls-position="right" style="width:80px" :disabled="confirmed" />
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="210" fixed="right">
+        <el-table-column label="操作" width="380" fixed="right">
           <template #default="{ row, $index }">
             <el-button size="small" text type="primary" :disabled="confirmed" @click="editDraft(row)">编辑</el-button>
+            <el-upload :show-file-list="false" :http-request="opt => addDraftImage(opt, row)"
+                       accept="image/png,image/jpeg,image/gif,image/bmp" style="display:inline-block">
+              <el-button size="small" text type="success">加图</el-button>
+            </el-upload>
             <el-button size="small" text :disabled="confirmed" @click="copyDraft(row)">复制</el-button>
+            <el-button size="small" text type="warning" :disabled="confirmed" @click="splitDraft(row)">拆分</el-button>
+            <el-button size="small" text :disabled="confirmed || $index === drafts.length - 1" @click="mergeDraft(row)">合并下题</el-button>
             <el-button size="small" text type="danger" :disabled="confirmed" @click="removeDraft(row)">删除</el-button>
             <el-button size="small" text :disabled="confirmed || $index === 0" @click="moveDraft(row, -1)">↑</el-button>
             <el-button size="small" text :disabled="confirmed || $index === drafts.length - 1" @click="moveDraft(row, 1)">↓</el-button>
@@ -132,6 +151,15 @@
         </el-table-column>
       </el-table>
     </el-card>
+
+    <el-dialog v-model="splitVisible" title="拆分题目" width="640px">
+      <div class="split-hint">用空行或单独一行 <code>---</code> 分隔为至少 2 段；第一段保留答案/解析/配图，其余段只生成题干。</div>
+      <el-input v-model="splitText" type="textarea" :rows="14" />
+      <template #footer>
+        <el-button @click="splitVisible = false">取消</el-button>
+        <el-button type="primary" @click="doSplit">确认拆分</el-button>
+      </template>
+    </el-dialog>
 
     <QuestionEditDialog v-model="editVisible" :question="editTarget" draft @saved="onDraftSaved" />
   </div>
@@ -157,6 +185,11 @@ const savedCount = ref(0)
 const confirming = ref(false)
 const editVisible = ref(false)
 const editTarget = ref(null)
+const splitVisible = ref(false)
+const splitTarget = ref(null)
+const splitText = ref('')
+
+const imgList = p => (p || '').split(',').map(s => s.trim()).filter(Boolean)
 
 function resetDraft() {
   result.value = null
@@ -241,6 +274,101 @@ function moveDraft(row, delta) {
   drafts.value.splice(j, 0, item)
 }
 
+/** 已入库的行直接保存课号；未入库的草稿随确认入库一起写入 */
+async function saveCourseNo(row) {
+  if (!confirmed.value || !row.id) return
+  try {
+    await http.post('/question', { id: row.id, courseNo: row.courseNo || '' })
+    ElMessage.success('课号已保存')
+  } catch (e) {
+    ElMessage.error('课号保存失败：' + (e?.message || e))
+  }
+}
+
+/** 给单题添加配图：草稿先存草稿，已入库则同步写回题库 */
+async function addDraftImage(opt, row) {
+  try {
+    const fd = new FormData()
+    fd.append('file', opt.file)
+    const r = await http.post('/file/upload', fd)
+    const list = imgList(row.imagePath)
+    list.push(r.url)
+    row.imagePath = list.join(',')
+    row.hasImage = 1
+    if (confirmed.value && row.id) {
+      const full = await http.get(`/question/${row.id}`)
+      await http.post('/question', { ...full, imagePath: row.imagePath, hasImage: 1 })
+      ElMessage.success('配图已保存到题库')
+    } else {
+      ElMessage.success('配图已加入草稿，确认入库后写入题库')
+    }
+  } catch (e) {
+    ElMessage.error('上传配图失败：' + (e?.message || e))
+  }
+}
+
+/** 合并当前题与下一题 */
+function mergeDraft(row) {
+  const i = drafts.value.indexOf(row)
+  const nx = drafts.value[i + 1]
+  if (i < 0 || !nx) {
+    ElMessage.warning('没有下一题可合并')
+    return
+  }
+  if (row.qType !== nx.qType) {
+    ElMessage.info('两题题型不同，合并后沿用第一题题型')
+  }
+  const imgs = [row.imagePath, nx.imagePath].filter(Boolean).join(',')
+  const merged = {
+    ...row,
+    stem: [row.stem, nx.stem].filter(Boolean).join('\n'),
+    options: [...(row.options || []), ...(nx.options || [])].map(o => ({ ...o })),
+    answer: [row.answer, nx.answer].filter(s => (s || '').trim()).join('；'),
+    analysis: [row.analysis, nx.analysis].filter(s => (s || '').trim()).join('\n'),
+    knowledge: [row.knowledge, nx.knowledge].filter(s => (s || '').trim()).join('，'),
+    score: (Number(row.score) || 5) + (Number(nx.score) || 5),
+    imagePath: imgs,
+    hasImage: imgs ? 1 : 0,
+  }
+  drafts.value.splice(i, 2, merged)
+  ElMessage.success('已合并为一道题')
+}
+
+function splitDraft(row) {
+  splitTarget.value = row
+  const opts = (row.options || []).map(o => `${o.key}. ${o.content}`).join('\n')
+  splitText.value = [row.stem, opts].filter(Boolean).join('\n')
+  splitVisible.value = true
+}
+
+function doSplit() {
+  const parts = splitText.value
+    .split(/\n\s*-{2,}\s*\n|\n\s*\n/)
+    .map(s => s.trim())
+    .filter(Boolean)
+  if (parts.length < 2) {
+    ElMessage.warning('请用空行或 --- 把内容分成至少 2 段')
+    return
+  }
+  const i = drafts.value.indexOf(splitTarget.value)
+  if (i < 0) return
+  const src = splitTarget.value
+  const made = parts.map((seg, k) => ({
+    ...src,
+    options: [],
+    stem: seg,
+    answer: k === 0 ? (src.answer || '') : '',
+    analysis: k === 0 ? (src.analysis || '') : '',
+    imagePath: k === 0 ? (src.imagePath || '') : '',
+    hasImage: k === 0 && src.imagePath ? 1 : 0,
+    qNo: src.qNo ? `${src.qNo}(${k + 1})` : `${k + 1}`,
+  }))
+  drafts.value.splice(i, 1, ...made)
+  splitTarget.value = null
+  splitVisible.value = false
+  ElMessage.success(`已拆分为 ${made.length} 道题，可继续编辑补全选项与答案`)
+}
+
 async function clearDrafts() {
   try {
     await ElMessageBox.confirm('确定清空当前草稿？清空后可重新解析文档', '清空确认', { type: 'warning' })
@@ -263,6 +391,12 @@ async function confirmImport() {
     })
     confirmed.value = true
     savedCount.value = r.imported ?? drafts.value.length
+    // 记录入库后的题目 id，支持在预览页继续改课号 / 加图
+    const ids = Array.isArray(r.ids) ? r.ids : []
+    let k = 0
+    drafts.value.forEach(d => {
+      if ((d.stem || '').trim() && ids[k]) d.id = Number(ids[k++])
+    })
     ElMessage.success(`已入库 ${savedCount.value} 道题`)
   } finally {
     confirming.value = false
@@ -289,5 +423,13 @@ async function confirmImport() {
 .draft-meta {
   font-size: 12px;
   color: #909399;
+}
+.split-hint {
+  margin-bottom: 10px;
+  font-size: 12px;
+  color: #909399;
+}
+.split-hint code {
+  color: #e6a23c;
 }
 </style>

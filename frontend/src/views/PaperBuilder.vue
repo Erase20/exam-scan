@@ -225,7 +225,7 @@
       <el-table :data="filteredPapers" size="small" @selection-change="s => (paperSel = s)">
         <el-table-column type="selection" width="42" />
         <el-table-column prop="id" label="ID" width="60" />
-        <el-table-column label="标题">
+        <el-table-column prop="title" label="标题" sortable>
           <template #default="{ row }">
             <el-button text type="primary" title="点击修改试卷名称" @click="renameTitle(row)">
               {{ row.title }} ✎
