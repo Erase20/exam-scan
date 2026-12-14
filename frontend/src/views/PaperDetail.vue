@@ -38,7 +38,8 @@
 
       <!-- 单题模式：上下翻页逐题查看，答案跟随上方开关显隐 -->
       <div v-if="singleMode && curQ" ref="singleSheet" class="paper-sheet single-sheet">
-        <div class="sheet-inner" title="双击题目可编辑" @dblclick="onPreviewDblClick($event, curQ.key)">
+        <div class="sheet-inner" draggable="true" title="双击编辑；拖到 Word/PPT/Excel 可生成题目链接"
+             @dragstart="onPreviewDragStart($event, curQ)" @dblclick="onPreviewDblClick($event, curQ.key)">
           <div class="single-head no-print">
             <div class="head-left">
               <span class="q-badge">{{ cnNum(curQ.secIdx) }}、{{ curQ.secName }}</span>
@@ -74,7 +75,9 @@
         <p class="p-info">班级：____________　姓名：____________　学号：____________　得分：________</p>
         <div v-for="(sec, si) in previewSections" :key="si" class="p-section">
           <h3 class="p-sec-head">{{ cnNum(si) }}、{{ sec.name }}（共 {{ sec.questions.length }} 小题，{{ sec.total }}分）</h3>
-          <div v-for="(q, qi) in sec.questions" :key="q.key" class="p-q" title="双击题目可编辑" @dblclick="onPreviewDblClick($event, q.key)">
+          <div v-for="(q, qi) in sec.questions" :key="q.key" class="p-q" draggable="true"
+               title="双击编辑；拖到 Word/PPT/Excel 可生成题目链接"
+               @dragstart="onPreviewDragStart($event, q)" @dblclick="onPreviewDblClick($event, q.key)">
             <p class="p-stem"><b>{{ qi + 1 }}．</b><span v-html="q.stemHtml"></span></p>
             <div v-if="q.images.length" class="p-imgs">
               <img v-for="(u, i) in q.images" :key="i" :src="u" alt="">
@@ -202,6 +205,8 @@ const previewSections = computed(() => Object.entries(sections.value).map(([secN
     }
     return {
       key: row.item.id,
+      questionId: q.id,
+      stemText: String(q.stem || '').replace(/\s+/g, ' ').trim(),
       stemHtml: stem,
       ansHtml: parts.join(''),
       images: imgList(q.imagePath),
@@ -385,6 +390,25 @@ function openEdit(row) {
   editVisible.value = true
 }
 
+/** 拖动题目到 Word/PPT/Excel：写入独立预览页 URL，Office 会生成可点击超链接 */
+function onPreviewDragStart(e, q) {
+  if (!q?.questionId) return
+  if (e.target?.closest?.('button, .el-switch, input, textarea, a')) {
+    e.preventDefault()
+    return
+  }
+  const dt = e.dataTransfer
+  if (!dt) return
+  const url = `${window.location.origin}/question/${q.questionId}`
+  const stem = q.stemText || ''
+  const label = stem.length > 42 ? stem.slice(0, 42) + '…' : (stem || `${paper.value?.title || '试卷'} 第 ${q.no || ''} 题`)
+  dt.effectAllowed = 'copyLink'
+  dt.setData('text/uri-list', url)
+  dt.setData('text/plain', url)
+  dt.setData('URL', url)
+  dt.setData('text/html', `<a href="${url}">${escHtml(label)}</a>`)
+}
+
 /** 双击题干区域也可编辑；按钮、开关、输入框上的双击不触发 */
 function onPreviewDblClick(e, itemId) {
   if (e.target?.closest?.('button, .el-switch, input, textarea, a')) return
@@ -492,7 +516,8 @@ onMounted(load)
   background: linear-gradient(145deg, #fffef9 0%, #fff8e6 100%);
   box-shadow: 0 14px 36px rgba(103, 75, 20, .10);
 }
-.sheet-inner { padding: 36px 48px 42px; }
+.sheet-inner { padding: 36px 48px 42px; cursor: grab; }
+.sheet-inner:active, .p-q:active { cursor: grabbing; }
 .single-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
 .head-left { display: flex; align-items: center; gap: 12px; }
 .q-badge {
@@ -592,7 +617,7 @@ onMounted(load)
 .p-title { text-align: center; font-size: 22px; font-weight: 700; margin: 0 0 10px; }
 .p-sub, .p-info { text-align: center; font-size: 13px; margin: 4px 0; color: #222; }
 .p-sec-head { font-size: 15px; font-weight: 700; margin: 20px 0 8px; }
-.p-q { margin-bottom: 12px; }
+.p-q { margin-bottom: 12px; cursor: grab; }
 .p-stem { line-height: 1.9; margin: 6px 0 2px; white-space: pre-wrap; word-break: break-word; }
 .p-opts { color: #333; margin: 2px 0 2px 24px; }
 .p-opts span { white-space: pre-wrap; word-break: break-word; }
