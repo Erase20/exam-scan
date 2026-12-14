@@ -7,6 +7,29 @@
       </el-button>
       <span v-if="!selected.length" class="batch-hint">在表格中勾选答题卡后可批量删除</span>
     </div>
+
+    <div class="page-card" style="margin-bottom:10px">
+      <el-form inline @submit.prevent>
+        <el-form-item label="标题关键词">
+          <el-input v-model="sheetFilter.title" clearable placeholder="标题包含…"
+                    style="width:200px" @keyup.enter="load" />
+        </el-form-item>
+        <el-form-item label="试卷ID">
+          <el-input v-model="sheetFilter.paperId" clearable placeholder="如 12"
+                    style="width:120px" @keyup.enter="load" />
+        </el-form-item>
+        <el-form-item label="生成时间">
+          <el-date-picker v-model="sheetFilter.dateRange" type="daterange" value-format="YYYY-MM-DD"
+                          start-placeholder="开始" end-placeholder="结束" range-separator="至"
+                          style="width:250px" :clearable="true" @change="load" />
+        </el-form-item>
+        <el-form-item>
+          <el-button type="primary" @click="load">搜索</el-button>
+          <el-button @click="resetSheetFilter">重置</el-button>
+        </el-form-item>
+      </el-form>
+    </div>
+
     <div class="page-card">
       <el-table :data="sheets" size="small" @selection-change="s => (selected = s)">
         <el-table-column type="selection" width="42" />
@@ -100,12 +123,17 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import http, { Q_TYPE_LABELS } from '../api'
 
 const sheets = ref([]); const dlg = ref(false); const previewUrl = ref(''); const curTitle = ref('')
 const selected = ref([]); const batchDeleting = ref(false)
+const sheetFilter = reactive({ title: '', paperId: '', dateRange: null })
+function resetSheetFilter() {
+  Object.assign(sheetFilter, { title: '', paperId: '', dateRange: null })
+  load()
+}
 
 const answerDlg = ref(false); const answerLoading = ref(false); const answerSaving = ref(false)
 const answerSheet = ref(null); const answerItems = ref([])
@@ -128,8 +156,18 @@ const answerGroups = computed(() => {
 })
 
 async function load() {
-  const d = await http.get('/answer-sheet/list?page=1&size=50')
+  const params = { page: 1, size: 50 }
+  if (sheetFilter.title) params.title = sheetFilter.title.trim()
+  if (sheetFilter.paperId !== '' && sheetFilter.paperId != null) {
+    params.paperId = Number(sheetFilter.paperId) || undefined
+  }
+  if (sheetFilter.dateRange?.length === 2) {
+    params.startTime = sheetFilter.dateRange[0]
+    params.endTime = sheetFilter.dateRange[1]
+  }
+  const d = await http.get('/answer-sheet/list', { params })
   sheets.value = d.records || []
+  selected.value = []
 }
 
 function preview(id) {

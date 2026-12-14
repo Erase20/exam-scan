@@ -187,11 +187,27 @@
     <div class="page-card" style="margin-top:16px">
       <div style="display:flex;align-items:center;gap:12px;margin-bottom:10px;flex-wrap:wrap">
         <h3 style="margin:0">已组试卷</h3>
-        <el-select v-model="curFolder" size="small" style="width:180px">
+        <el-select v-model="curFolder" size="small" style="width:180px" @change="paperSel = []">
           <el-option label="全部试卷" value="all" />
           <el-option label="未分类" value="none" />
           <el-option v-for="f in folders" :key="f.id" :label="`📁 ${f.name}`" :value="f.id" />
         </el-select>
+        <el-input v-model="pFilter.keyword" size="small" clearable placeholder="试卷名关键词"
+                  style="width:170px" @input="paperSel = []" />
+        <el-select v-model="pFilter.subject" size="small" clearable placeholder="全部学科"
+                   style="width:110px" @change="paperSel = []">
+          <el-option v-for="s in subjects" :key="s" :label="s" :value="s" />
+        </el-select>
+        <el-select v-model="pFilter.grade" size="small" clearable placeholder="全部年级"
+                   style="width:110px" @change="paperSel = []">
+          <el-option v-for="g in grades" :key="g" :label="g" :value="g" />
+        </el-select>
+        <el-select v-model="pFilter.paperType" size="small" clearable placeholder="全部方式"
+                   style="width:110px" @change="paperSel = []">
+          <el-option label="自动" value="AUTO" />
+          <el-option label="自定义" value="MANUAL" />
+        </el-select>
+        <el-button size="small" @click="resetPaperFilter">重置筛选</el-button>
         <el-button size="small" @click="addFolder">＋ 新建文件夹</el-button>
         <el-button size="small" type="danger" plain :disabled="!currentFolder" @click="delFolder">
           删除当前文件夹
@@ -434,12 +450,22 @@ async function loadPapers() {
 // ---------------- 试卷文件夹分类 ----------------
 const folders = ref([])
 const curFolder = ref('all')   // 'all'=全部 | 'none'=未分类 | 文件夹id（后端返回的是字符串，兼容数字）
+const pFilter = reactive({ keyword: '', subject: '', grade: '', paperType: '' })
+function resetPaperFilter() {
+  Object.assign(pFilter, { keyword: '', subject: '', grade: '', paperType: '' })
+  curFolder.value = 'all'
+  paperSel.value = []
+}
 // 只有当前选中的是真实文件夹时才允许删除；后端 id 为字符串，不能按 typeof number 判断
 const currentFolder = computed(() => folders.value.find(f => String(f.id) === String(curFolder.value)) || null)
 const filteredPapers = computed(() => papers.value
   .filter(p =>
-    curFolder.value === 'all' ||
-    (curFolder.value === 'none' ? p.folderId == null : String(p.folderId) === String(curFolder.value))
+    (curFolder.value === 'all' ||
+      (curFolder.value === 'none' ? p.folderId == null : String(p.folderId) === String(curFolder.value))) &&
+    (!pFilter.keyword || String(p.title || '').toLowerCase().includes(pFilter.keyword.trim().toLowerCase())) &&
+    (!pFilter.subject || p.subject === pFilter.subject) &&
+    (!pFilter.grade || p.grade === pFilter.grade) &&
+    (!pFilter.paperType || (pFilter.paperType === 'MANUAL' ? p.paperType !== 'AUTO' : p.paperType === 'AUTO'))
   )
   .slice()
   .sort((a, b) => String(a.title || '').localeCompare(String(b.title || ''), 'zh-CN', { numeric: true }))

@@ -30,6 +30,7 @@ import java.awt.*;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.*;
 import java.util.List;
 import java.util.stream.Collectors;
@@ -516,9 +517,23 @@ public class AnswerSheetService {
         return m;
     }
 
-    public Page<AnswerSheet> list(int page, int size) {
-        return sheetMapper.selectPage(new Page<>(page, size),
-                new LambdaQueryWrapper<AnswerSheet>().orderByDesc(AnswerSheet::getId));
+    public Page<AnswerSheet> list(int page, int size, String title, Long paperId,
+                                  String startTime, String endTime) {
+        LambdaQueryWrapper<AnswerSheet> w = new LambdaQueryWrapper<>();
+        if (title != null && !title.isBlank()) {
+            w.like(AnswerSheet::getTitle, title.trim());
+        }
+        if (paperId != null) {
+            w.eq(AnswerSheet::getPaperId, paperId);
+        }
+        if (startTime != null && !startTime.isBlank()) {
+            w.ge(AnswerSheet::getCreateTime, LocalDateTime.parse(startTime.trim() + "T00:00:00"));
+        }
+        if (endTime != null && !endTime.isBlank()) {
+            w.le(AnswerSheet::getCreateTime, LocalDateTime.parse(endTime.trim() + "T23:59:59"));
+        }
+        w.orderByDesc(AnswerSheet::getId);
+        return sheetMapper.selectPage(new Page<>(page, size), w);
     }
 
     public AnswerSheet get(Long id) {

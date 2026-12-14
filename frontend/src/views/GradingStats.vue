@@ -127,6 +127,9 @@
         <div class="card-head">
           <h3>成绩明细</h3>
           <span>同一考生多份记录已汇总求和；按总分降序，同分并列名次</span>
+          <el-button size="small" type="primary" style="margin-left:auto"
+                     :loading="exporting" :disabled="!stats?.ranking?.length"
+                     @click="exportRanking">导出成绩明细</el-button>
         </div>
         <el-table :data="stats.ranking" size="small" border max-height="420">
           <el-table-column prop="rank" label="名次" width="76" align="center">
@@ -405,6 +408,7 @@ const className = ref('')
 const dateRange = ref(null)
 const stats = ref(null)
 const loading = ref(false)
+const exporting = ref(false)
 
 const fmt = v => Number(Number(v || 0).toFixed(1))
 const rate = (v, full) => (Number(full) > 0 ? Number((Number(v) / Number(full) * 100).toFixed(1)) : 0)
@@ -481,6 +485,39 @@ async function load() {
     loading.value = false
   }
   loadWrongQuestions()
+}
+
+/** 导出当前筛选口径下的成绩明细，列与表格保持一致 */
+async function exportRanking() {
+  const list = stats.value?.ranking || []
+  if (!list.length) return
+  exporting.value = true
+  try {
+    const XLSX = await import('xlsx')
+    const rows = list.map(r => [
+      r.rank, r.className || '', r.studentName || '', r.studentNo || '',
+      r.recordCount || 1, fmt(r.objectiveScore), fmt(r.subjectiveScore),
+      fmt(r.totalScore), fmt(r.scoreRate),
+      String(r.createTime || '').replace('T', ' ').slice(0, 19),
+    ])
+    const ws = XLSX.utils.aoa_to_sheet([
+      ['名次', '班级', '姓名', '考号', '份数', '客观题', '主观题', '总分', '得分率(%)', '阅卷时间'],
+      ...rows,
+    ])
+    ws['!cols'] = [
+      { wch: 6 }, { wch: 12 }, { wch: 10 }, { wch: 14 }, { wch: 6 },
+      { wch: 8 }, { wch: 8 }, { wch: 8 }, { wch: 10 }, { wch: 20 },
+    ]
+    const wb = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(wb, ws, '成绩明细')
+    const title = String(stats.value.paper?.title || '考试').replace(/[\\/:*?"<>|]/g, '_')
+    const d = new Date()
+    const p = n => String(n).padStart(2, '0')
+    XLSX.writeFile(wb, `成绩明细-${title}-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}.xlsx`)
+    ElMessage.success('已导出成绩明细')
+  } finally {
+    exporting.value = false
+  }
 }
 
 // ---------------- 错题统计（按出错率降序）+ 错题重新组卷 ----------------

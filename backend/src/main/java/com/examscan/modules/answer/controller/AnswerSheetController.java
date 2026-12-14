@@ -41,8 +41,12 @@ public class AnswerSheetController {
 
     @GetMapping("/list")
     public R<Page<AnswerSheet>> list(@RequestParam(defaultValue = "1") int page,
-                                     @RequestParam(defaultValue = "10") int size) {
-        return R.ok(service.list(page, size));
+                                     @RequestParam(defaultValue = "10") int size,
+                                     @RequestParam(required = false) String title,
+                                     @RequestParam(required = false) Long paperId,
+                                     @RequestParam(required = false) String startTime,
+                                     @RequestParam(required = false) String endTime) {
+        return R.ok(service.list(page, size, title, paperId, startTime, endTime));
     }
 
     @GetMapping("/{id}")
