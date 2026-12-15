@@ -495,11 +495,7 @@ function genderKey(g) {
   return g === '女' ? 'female' : (g === '男' ? 'male' : 'unknown')
 }
 function avatarUrl(r) {
-  const prefix = genderKey(r.gender) === 'female' ? 'girl' : 'boy'
-  const key = String(r.studentNo || r.studentName || '1')
-  let h = 0
-  for (const ch of key) h = (h * 31 + ch.charCodeAt(0)) >>> 0
-  return `/avatars/${prefix}${(h % 2) + 1}.jpg`
+  return genderKey(r.gender) === 'female' ? '/avatars/girl.jpg' : '/avatars/boy.png'
 }
 function stepHeight(r) {
   const rate = Number(r.scoreRate) || 0
@@ -1011,7 +1007,7 @@ onMounted(async () => {
 }
 .child-avatar {
   display: block; width: 100%; height: 100%; object-fit: cover;
-  object-position: center 28%; transform: scale(1.22); transform-origin: center 32%;
+  object-position: center top; transform: scale(1.3); transform-origin: center top;
 }
 .person-name { font-weight: 700; font-size: 13px; color: #303133; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .person-score { color: var(--lv); font-weight: 700; font-size: 14px; margin-top: 2px; }
