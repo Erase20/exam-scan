@@ -499,7 +499,7 @@ function avatarUrl(r) {
   const key = String(r.studentNo || r.studentName || '1')
   let h = 0
   for (const ch of key) h = (h * 31 + ch.charCodeAt(0)) >>> 0
-  return `/avatars/${prefix}${(h % 2) + 1}.png`
+  return `/avatars/${prefix}${(h % 2) + 1}.jpg`
 }
 function stepHeight(r) {
   const rate = Number(r.scoreRate) || 0
