@@ -128,34 +128,7 @@
               <div class="person-card" :class="'gender-' + genderKey(r.gender)"
                    :title="`${r.className || ''} ${r.studentName || ''} ${fmt(r.totalScore)} 分 ${levelOf(r.totalScore)}`">
                 <div class="person-avatar">
-                  <svg class="child-avatar" viewBox="0 0 64 64" role="img"
-                       :aria-label="(r.studentName || '学生') + '头像'">
-                    <circle cx="32" cy="32" r="30"
-                            :fill="genderKey(r.gender) === 'female' ? '#fff0f5' : '#eaf3ff'" />
-                    <g v-if="genderKey(r.gender) === 'female'">
-                      <circle cx="14" cy="29" r="8" fill="#2f2f2f" />
-                      <circle cx="50" cy="29" r="8" fill="#2f2f2f" />
-                      <circle cx="14" cy="24" r="3" fill="#ff7aa2" />
-                      <circle cx="50" cy="24" r="3" fill="#ff7aa2" />
-                    </g>
-                    <path d="M8 64c3-12 11-18 24-18s21 6 24 18z" fill="#409EFF" />
-                    <path d="M23 47l9 9 9-9-4-3H27z" fill="#f56c6c" />
-                    <path d="M32 56l-4 8h8z" fill="#e04f4f" />
-                    <rect x="27" y="39" width="10" height="10" rx="4" fill="#ffd1ad" />
-                    <circle cx="17" cy="29" r="3.5" fill="#ffd8b8" />
-                    <circle cx="47" cy="29" r="3.5" fill="#ffd8b8" />
-                    <ellipse cx="32" cy="29" rx="15" ry="17" fill="#ffd8b8" />
-                    <path v-if="genderKey(r.gender) === 'female'"
-                          d="M17 26c0-12 7-19 15-19s15 7 15 19c-4-6-9-9-15-9s-11 3-15 9z" fill="#2f2f2f" />
-                    <path v-else
-                          d="M17 25c0-11 6-17 15-17s15 6 15 17c-3-6-8-8-15-8s-12 2-15 8z" fill="#2f2f2f" />
-                    <ellipse cx="26.5" cy="30" rx="1.8" ry="2.6" fill="#333" />
-                    <ellipse cx="37.5" cy="30" rx="1.8" ry="2.6" fill="#333" />
-                    <circle cx="22" cy="35" r="2.6" fill="#ff8a8a" opacity=".45" />
-                    <circle cx="42" cy="35" r="2.6" fill="#ff8a8a" opacity=".45" />
-                    <path d="M28 37q4 4 8 0" stroke="#c65b4a" stroke-width="1.8"
-                          fill="none" stroke-linecap="round" />
-                  </svg>
+                  <img class="child-avatar" :src="avatarUrl(r)" :alt="(r.studentName || '学生') + '头像'" />
                 </div>
                 <div class="person-name">{{ r.studentName || '未识别' }}</div>
                 <div class="person-score">{{ fmt(r.totalScore) }} 分</div>
@@ -520,6 +493,13 @@ function levelOf(score) {
 }
 function genderKey(g) {
   return g === '女' ? 'female' : (g === '男' ? 'male' : 'unknown')
+}
+function avatarUrl(r) {
+  const prefix = genderKey(r.gender) === 'female' ? 'girl' : 'boy'
+  const key = String(r.studentNo || r.studentName || '1')
+  let h = 0
+  for (const ch of key) h = (h * 31 + ch.charCodeAt(0)) >>> 0
+  return `/avatars/${prefix}${(h % 2) + 1}.png`
 }
 function stepHeight(r) {
   const rate = Number(r.scoreRate) || 0
@@ -1029,7 +1009,10 @@ onMounted(async () => {
   width: 54px; height: 54px; margin: 0 auto 5px; border-radius: 50%;
   overflow: hidden; background: #f4f4f5; box-shadow: 0 2px 8px rgba(0, 0, 0, .08);
 }
-.child-avatar { display: block; width: 100%; height: 100%; }
+.child-avatar {
+  display: block; width: 100%; height: 100%; object-fit: cover;
+  object-position: center 28%; transform: scale(1.22); transform-origin: center 32%;
+}
 .person-name { font-weight: 700; font-size: 13px; color: #303133; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .person-score { color: var(--lv); font-weight: 700; font-size: 14px; margin-top: 2px; }
 .person-level { display: inline-block; margin-top: 3px; padding: 1px 6px; border-radius: 8px; font-size: 10px; color: #fff; background: var(--lv); }
