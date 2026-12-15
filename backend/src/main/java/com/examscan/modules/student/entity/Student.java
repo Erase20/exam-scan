@@ -25,5 +25,9 @@ public class Student {
     private String className;
     @JsonProperty("grade")
     private String grade;
+    @JsonProperty("gender")
+    private String gender;
+    @JsonProperty("examRoom")
+    private String examRoom;
     private LocalDateTime createTime;
 }

@@ -6,6 +6,8 @@ import com.examscan.modules.grading.entity.GradeSheet;
 import com.examscan.modules.grading.mapper.GradeSheetMapper;
 import com.examscan.modules.paper.entity.Paper;
 import com.examscan.modules.paper.mapper.PaperMapper;
+import com.examscan.modules.student.entity.Student;
+import com.examscan.modules.student.mapper.StudentMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -34,6 +36,7 @@ public class GradeStatsService {
 
     private final GradeSheetMapper gradeSheetMapper;
     private final PaperMapper paperMapper;
+    private final StudentMapper studentMapper;
 
     private static final int BUCKETS = 10;
     private static final String UNKNOWN_CLASS = "未填班级";
@@ -43,7 +46,8 @@ public class GradeStatsService {
     private static final BigDecimal EXCELLENT_LINE_RATE = new BigDecimal("0.85");
 
     /** 本场考试成绩统计（paperId 为空时统计全部阅卷记录） */
-    public Map<String, Object> stats(Long paperId, String className, String startDate, String endDate) {
+    public Map<String, Object> stats(Long paperId, String className, String startDate, String endDate,
+                                     String examRoom) {
         Paper paper = null;
         if (paperId != null) {
             paper = paperMapper.selectById(paperId);
@@ -78,12 +82,30 @@ public class GradeStatsService {
         List<String> classNames = base.stream()
                 .map(g -> displayClass(g.getClassName()))
                 .distinct().sorted().collect(Collectors.toList());
+        // 按考号关联考生库，取得性别与考场（下拉与成绩明细共用）
+        Map<String, Student> studentByNo = loadStudentByNo(base);
+        List<String> examRooms = base.stream()
+                .map(g -> studentByNo.get(normalizeNo(g.getStudentNo())))
+                .filter(Objects::nonNull)
+                .map(Student::getExamRoom)
+                .filter(v -> v != null && !v.isBlank())
+                .map(String::trim)
+                .distinct().sorted().collect(Collectors.toList());
 
         List<GradeSheet> rows = (className == null || className.isBlank())
                 ? base
                 : base.stream()
                     .filter(g -> className.equals(displayClass(g.getClassName())))
                     .collect(Collectors.toList());
+        if (examRoom != null && !examRoom.isBlank()) {
+            String room = examRoom.trim();
+            rows = rows.stream()
+                    .filter(g -> {
+                        Student s = studentByNo.get(normalizeNo(g.getStudentNo()));
+                        return s != null && room.equals(s.getExamRoom());
+                    })
+                    .collect(Collectors.toList());
+        }
         // 同一考生（学号+班级+姓名一致且均已填写）的多条记录合并为一条成绩，避免重复计入
         rows = mergeByIdentity(rows);
 
@@ -130,6 +152,7 @@ public class GradeStatsService {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("paper", paperInfo(paper));
         out.put("classNames", classNames);
+        out.put("examRooms", examRooms);
         out.put("count", count);
         out.put("fullScore", scale1(full));
         out.put("sumScore", scale1(sum));
@@ -148,7 +171,7 @@ public class GradeStatsService {
         out.put("segmentWidth", scale1(full.divide(BigDecimal.valueOf(BUCKETS), 1, RoundingMode.HALF_UP)));
         out.put("distribution", distribution(rows, full));
         out.put("byClass", byClass(rows, full, passLine));
-        out.put("ranking", ranking(rows, full));
+        out.put("ranking", ranking(rows, full, studentByNo));
         out.put("scoreLine", scoreLine(rows));
         return out;
     }
@@ -212,7 +235,8 @@ public class GradeStatsService {
      * 同一考生（考号相同，其次姓名相同）的多条阅卷记录汇总为一条：客观/主观/总分求和，
      * 并保留记录份数——多页答题卡未合并或重复扫描时不再出现同一个人占多行。
      */
-    private List<Map<String, Object>> ranking(List<GradeSheet> rows, BigDecimal full) {
+    private List<Map<String, Object>> ranking(List<GradeSheet> rows, BigDecimal full,
+                                              Map<String, Student> studentByNo) {
         Map<String, List<GradeSheet>> groups = new LinkedHashMap<>();
         for (GradeSheet g : rows) {
             groups.computeIfAbsent(studentKey(g), k -> new ArrayList<>()).add(g);
@@ -249,10 +273,14 @@ public class GradeStatsService {
                     .map(GradeSheet::getStudentName)
                     .filter(v -> v != null && !v.isBlank() && !"待确认".equals(v))
                     .findFirst().orElse(first.getStudentName()));
-            m.put("studentNo", group.stream()
+            String no = group.stream()
                     .map(GradeSheet::getStudentNo)
                     .filter(v -> v != null && !v.isBlank() && v.contains("_") == false)
-                    .findFirst().orElse(first.getStudentNo()));
+                    .findFirst().orElse(first.getStudentNo());
+            Student stu = no == null ? null : studentByNo.get(normalizeNo(no));
+            m.put("studentNo", no);
+            m.put("gender", stu == null ? null : stu.getGender());
+            m.put("examRoom", stu == null ? null : stu.getExamRoom());
             m.put("recordCount", group.size());
             m.put("objectiveScore", scale1(obj));
             m.put("subjectiveScore", scale1(subj));
@@ -362,6 +390,31 @@ public class GradeStatsService {
 
     private static String plain(BigDecimal v) {
         return v.setScale(1, RoundingMode.HALF_UP).stripTrailingZeros().toPlainString();
+    }
+
+    /** 按考号批量关联考生库，避免逐条查询 */
+    private Map<String, Student> loadStudentByNo(List<GradeSheet> rows) {
+        List<String> nos = rows.stream()
+                .map(GradeSheet::getStudentNo)
+                .filter(v -> v != null && !v.isBlank())
+                .map(String::trim)
+                .distinct()
+                .collect(Collectors.toList());
+        if (nos.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<String, Student> map = new HashMap<>();
+        for (Student s : studentMapper.selectList(new LambdaQueryWrapper<Student>()
+                .in(Student::getStudentNo, nos))) {
+            if (s.getStudentNo() != null) {
+                map.put(s.getStudentNo().trim(), s);
+            }
+        }
+        return map;
+    }
+
+    private static String normalizeNo(String no) {
+        return no == null ? "" : no.trim();
     }
 
     private LocalDate parseDate(String text) {

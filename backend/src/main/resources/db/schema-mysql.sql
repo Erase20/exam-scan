@@ -207,6 +207,8 @@ CREATE TABLE student (
     student_no     VARCHAR(40) NOT NULL                COMMENT '学号/考号',
     class_name     VARCHAR(60)          DEFAULT NULL   COMMENT '班级',
     grade          VARCHAR(50)          DEFAULT NULL,
+    gender         VARCHAR(10)          DEFAULT NULL   COMMENT '性别',
+    exam_room      VARCHAR(60)          DEFAULT NULL   COMMENT '考场',
     create_time    DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (id),
     UNIQUE KEY uk_stu_no (student_no)

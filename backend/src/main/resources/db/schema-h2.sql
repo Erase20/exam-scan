@@ -133,6 +133,8 @@ CREATE TABLE IF NOT EXISTS student (
     student_no     VARCHAR(40) NOT NULL,
     class_name     VARCHAR(60),
     grade          VARCHAR(50),
+    gender         VARCHAR(10),
+    exam_room      VARCHAR(60),
     create_time    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -166,6 +168,9 @@ ALTER TABLE grade_sheet ADD COLUMN IF NOT EXISTS class_name VARCHAR(50);
 ALTER TABLE grade_sheet ADD COLUMN IF NOT EXISTS mode VARCHAR(10) DEFAULT 'ocr';
 -- 选项随机重排映射（新位置 i 显示原选项 order[i]；null=未重排）
 ALTER TABLE paper_item ADD COLUMN IF NOT EXISTS option_order VARCHAR(60);
+-- 考生性别与考场（阶梯人物卡 / 考场筛选）
+ALTER TABLE student ADD COLUMN IF NOT EXISTS gender VARCHAR(10);
+ALTER TABLE student ADD COLUMN IF NOT EXISTS exam_room VARCHAR(60);
 
 -- ------------------------------------------------------------
 -- 试卷文件夹（已组试卷分类管理）

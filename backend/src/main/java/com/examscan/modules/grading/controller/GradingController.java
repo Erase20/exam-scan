@@ -85,8 +85,9 @@ public class GradingController {
     public R<Map<String, Object>> stats(@RequestParam(required = false) Long paperId,
                                         @RequestParam(required = false) String className,
                                         @RequestParam(required = false) String startDate,
-                                        @RequestParam(required = false) String endDate) {
-        return R.ok(statsService.stats(paperId, className, startDate, endDate));
+                                        @RequestParam(required = false) String endDate,
+                                        @RequestParam(required = false) String examRoom) {
+        return R.ok(statsService.stats(paperId, className, startDate, endDate, examRoom));
     }
 
     @GetMapping("/{id}")

@@ -117,6 +117,8 @@ public class StudentService {
             m.put("name", s.getName());
             m.put("className", s.getClassName());
             m.put("grade", s.getGrade());
+            m.put("gender", s.getGender());
+            m.put("examRoom", s.getExamRoom());
             m.put("createTime", s.getCreateTime());
             List<Map<String, Object>> exams = new ArrayList<>();
             for (GradeSheet gs : byNo.getOrDefault(s.getStudentNo(), List.of())) {
@@ -182,7 +184,8 @@ public class StudentService {
 
     /** 新增考生；考号已存在时更新原记录 */
     @Transactional(rollbackFor = Exception.class)
-    public Student add(String studentNo, String name, String className, String grade) {
+    public Student add(String studentNo, String name, String className, String grade,
+                       String gender, String examRoom) {
         String no = trimToNull(studentNo);
         if (no == null) {
             throw new BizException("考号不能为空");
@@ -192,7 +195,7 @@ public class StudentService {
             s = new Student();
             s.setStudentNo(no);
         }
-        apply(s, name, className, grade);
+        apply(s, name, className, grade, gender, examRoom);
         if (s.getId() == null) {
             studentMapper.insert(s);
         } else {
@@ -203,7 +206,8 @@ public class StudentService {
 
     /** 修改考生信息（考号改动时校验唯一） */
     @Transactional(rollbackFor = Exception.class)
-    public Student update(Long id, String studentNo, String name, String className, String grade) {
+    public Student update(Long id, String studentNo, String name, String className, String grade,
+                          String gender, String examRoom) {
         Student s = studentMapper.selectById(id);
         if (s == null) {
             throw new BizException("考生不存在");
@@ -216,7 +220,7 @@ public class StudentService {
             }
             s.setStudentNo(no);
         }
-        apply(s, name, className, grade);
+        apply(s, name, className, grade, gender, examRoom);
         studentMapper.updateById(s);
         return s;
     }
@@ -253,7 +257,7 @@ public class StudentService {
             Font f = wb.createFont();
             f.setBold(true);
             bold.setFont(f);
-            String[] headers = {"考号", "姓名", "班级", "年级"};
+            String[] headers = {"考号", "姓名", "班级", "年级", "性别", "考场"};
             Row head = sheet.createRow(0);
             for (int i = 0; i < headers.length; i++) {
                 Cell c = head.createCell(i);
@@ -266,7 +270,7 @@ public class StudentService {
             gray.setFillForegroundColor(org.apache.poi.ss.usermodel.IndexedColors.GREY_25_PERCENT.getIndex());
             gray.setFillPattern(org.apache.poi.ss.usermodel.FillPatternType.SOLID_FOREGROUND);
             Row sample = sheet.createRow(1);
-            String[] sampleData = {"20260001", "张三（示例，导入前请删除本行）", "五（1）班", "六年级"};
+            String[] sampleData = {"20260001", "张三（示例，导入前请删除本行）", "五（1）班", "六年级", "男", "第一考场"};
             for (int i = 0; i < sampleData.length; i++) {
                 Cell c = sample.createCell(i);
                 c.setCellValue(sampleData[i]);
@@ -276,11 +280,12 @@ public class StudentService {
             Sheet help = wb.createSheet("填写说明");
             help.setColumnWidth(0, 11000);
             String[] tips = {
-                "1. 请在本页之后的「考生名单」页填写，第一行表头（考号/姓名/班级/年级）不要改动或删除；",
+                "1. 请在本页之后的「考生名单」页填写，第一行表头（考号/姓名/班级/年级/性别/考场）不要改动或删除；",
                 "2. 考号必填，且须与答题卡上涂写/书写的考号一致；已有考号会被覆盖更新；",
-                "3. 姓名、班级为阅卷核对考生库的依据，建议填写完整；年级选填；",
+                "3. 姓名、班级为阅卷核对考生库的依据，建议填写完整；年级、性别、考场选填；",
                 "4. 灰色示例行仅作参考，导入前请整行删除；",
-                "5. 系统按考号匹配：考号已存在的考生只更新姓名/班级/年级，不重复新增。"
+                "5. 性别填「男」或「女」，用于成绩阶梯图人物卡；考场用于按考场筛选；",
+                "6. 系统按考号匹配：考号已存在的考生只更新姓名/班级/年级/性别/考场，不重复新增。"
             };
             for (int i = 0; i < tips.length; i++) {
                 help.createRow(i).createCell(0).setCellValue(tips[i]);
@@ -315,6 +320,8 @@ public class StudentService {
                 String name = str(row.getCell(1));
                 String cls = str(row.getCell(2));
                 String grade = str(row.getCell(3));
+                String gender = str(row.getCell(4));
+                String examRoom = str(row.getCell(5));
                 // 表头行（含"考号/学号"字样）或无考号的行跳过
                 if (no == null || no.contains("考号") || no.contains("学号")) {
                     skipped++;
@@ -327,10 +334,12 @@ public class StudentService {
                     s.setName(name == null ? "待确认" : name);
                     s.setClassName(cls);
                     s.setGrade(grade);
+                    s.setGender(gender);
+                    s.setExamRoom(examRoom);
                     studentMapper.insert(s);
                     inserted++;
                 } else {
-                    apply(exist, name, cls, grade);
+                    apply(exist, name, cls, grade, gender, examRoom);
                     studentMapper.updateById(exist);
                     updated++;
                 }
@@ -387,7 +396,8 @@ public class StudentService {
         }
     }
 
-    private void apply(Student s, String name, String className, String grade) {
+    private void apply(Student s, String name, String className, String grade,
+                       String gender, String examRoom) {
         if (name != null && !name.isBlank()) {
             s.setName(name.trim());
         }
@@ -396,6 +406,12 @@ public class StudentService {
         }
         if (grade != null && !grade.isBlank()) {
             s.setGrade(grade.trim());
+        }
+        if (gender != null && !gender.isBlank()) {
+            s.setGender(gender.trim());
+        }
+        if (examRoom != null && !examRoom.isBlank()) {
+            s.setExamRoom(examRoom.trim());
         }
         if (s.getName() == null || s.getName().isBlank()) {
             s.setName("待确认");
@@ -520,7 +536,7 @@ public class StudentService {
         try (Workbook wb = new XSSFWorkbook();
              ByteArrayOutputStream out = new ByteArrayOutputStream()) {
             Sheet sheet = wb.createSheet("考生成绩汇总");
-            String[] headers = {"考号", "姓名", "班级", "试卷", "总分", "卷面满分", "错题(卷内题号)"};
+            String[] headers = {"考号", "姓名", "班级", "性别", "考场", "试卷", "总分", "卷面满分", "错题(卷内题号)"};
             CellStyle bold = wb.createCellStyle();
             Font f = wb.createFont();
             f.setBold(true);
@@ -530,7 +546,7 @@ public class StudentService {
                 Cell c = head.createCell(i);
                 c.setCellValue(headers[i]);
                 c.setCellStyle(bold);
-                sheet.setColumnWidth(i, i == 6 ? 9000 : 5000);
+                sheet.setColumnWidth(i, i == 8 ? 9000 : 5000);
             }
             int row = 1;
             for (GradeSheet gs : sheets) {
@@ -547,10 +563,12 @@ public class StudentService {
                 r.createCell(0).setCellValue(gs.getStudentNo());
                 r.createCell(1).setCellValue(name == null ? "" : name);
                 r.createCell(2).setCellValue(cls == null ? "" : cls);
-                r.createCell(3).setCellValue(paperTitle);
-                r.createCell(4).setCellValue(gs.getTotalScore() == null ? "" : gs.getTotalScore().toPlainString());
-                r.createCell(5).setCellValue(gs.getFullScore() == null ? "" : gs.getFullScore().toPlainString());
-                r.createCell(6).setCellValue(wrongItems(gs, itemNo, itemScore));
+                r.createCell(3).setCellValue(stu == null || stu.getGender() == null ? "" : stu.getGender());
+                r.createCell(4).setCellValue(stu == null || stu.getExamRoom() == null ? "" : stu.getExamRoom());
+                r.createCell(5).setCellValue(paperTitle);
+                r.createCell(6).setCellValue(gs.getTotalScore() == null ? "" : gs.getTotalScore().toPlainString());
+                r.createCell(7).setCellValue(gs.getFullScore() == null ? "" : gs.getFullScore().toPlainString());
+                r.createCell(8).setCellValue(wrongItems(gs, itemNo, itemScore));
             }
             wb.write(out);
             return out.toByteArray();

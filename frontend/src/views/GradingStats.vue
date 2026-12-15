@@ -21,6 +21,11 @@
             <el-option v-for="c in classNames" :key="c" :label="c" :value="c" />
           </el-select>
         </el-form-item>
+        <el-form-item label="考场">
+          <el-select v-model="examRoom" clearable placeholder="全部考场" style="width:150px" @change="load">
+            <el-option v-for="r in examRooms" :key="r" :label="r" :value="r" />
+          </el-select>
+        </el-form-item>
         <el-form-item label="阅卷日期">
           <el-date-picker v-model="dateRange" type="daterange" value-format="YYYY-MM-DD"
                           start-placeholder="开始" end-placeholder="结束" range-separator="至"
@@ -33,6 +38,7 @@
       <div class="scope-tip">
         当前范围：<b>{{ stats?.paper?.title || '—' }}</b>
         <span v-if="className">· {{ className }}</span>
+        <span v-if="examRoom">· {{ examRoom }}</span>
         <span v-if="dateRange?.length === 2">· {{ dateRange[0] }} 至 {{ dateRange[1] }}</span>
         <span v-if="stats">· 共 {{ stats.count }} 份有效成绩</span>
         <span class="tip-note">（及格线 {{ fmt(stats?.passLine) }} 分，优秀线 {{ fmt(stats?.excellentLine) }} 分）</span>
@@ -98,6 +104,49 @@
                    :avg="Number(stats.avgScore)" :max="Number(stats.fullScore)" />
       </div>
 
+      <!-- 成绩阶梯图：按分数从左到右，人物卡区分男女 -->
+      <div v-if="rankingForLadder.length" class="page-card">
+        <div class="card-head">
+          <h3>成绩阶梯图</h3>
+          <span>按总分从高到低从左到右 · 人物卡区分男女 · {{ className || '全部班级' }}{{ examRoom ? ' / ' + examRoom : '' }}</span>
+        </div>
+        <div class="ladder-config">
+          <span class="config-label">等级线（分）</span>
+          <label>优秀 ≥ <el-input-number v-model="levelRules.excellent" size="small" controls-position="right"
+                   :min="0" :max="Number(stats.fullScore) || 100" /></label>
+          <label>良好 ≥ <el-input-number v-model="levelRules.good" size="small" controls-position="right"
+                   :min="0" :max="Number(stats.fullScore) || 100" /></label>
+          <label>及格 ≥ <el-input-number v-model="levelRules.pass" size="small" controls-position="right"
+                   :min="0" :max="Number(stats.fullScore) || 100" /></label>
+          <label>低分线 <el-input-number v-model="levelRules.low" size="small" controls-position="right"
+                   :min="0" :max="Number(stats.fullScore) || 100" /></label>
+          <el-button size="small" @click="resetLevelRules">恢复默认</el-button>
+          <span class="config-hint">低于低分线=低分，低分线~及格线=不及格，及格线~良好线=及格，良好线~优秀线=良好，≥优秀线=优秀</span>
+        </div>
+        <div class="level-legend">
+          <span v-for="lv in levelOrder" :key="lv" class="level-chip"
+                :style="{ '--lv': levelColor[lv] }">{{ lv }} {{ levelCounts[lv] }} 人</span>
+        </div>
+        <div class="ladder-scroll">
+          <div class="ladder-track">
+            <div v-for="(r, i) in rankingForLadder" :key="r.id || r.studentNo || i"
+                 class="ladder-col" :style="{ '--lv': levelColor[levelOf(r.totalScore)] }">
+              <div class="person-card" :class="'gender-' + genderKey(r.gender)"
+                   :title="`${r.className || ''} ${r.studentName || ''} ${fmt(r.totalScore)} 分 ${levelOf(r.totalScore)}`">
+                <div class="person-avatar">{{ genderIcon(r.gender) }}</div>
+                <div class="person-name">{{ r.studentName || '未识别' }}</div>
+                <div class="person-score">{{ fmt(r.totalScore) }} 分</div>
+                <div class="person-level">{{ levelOf(r.totalScore) }}</div>
+                <div v-if="r.examRoom" class="person-room">{{ r.examRoom }}</div>
+              </div>
+              <div class="ladder-step" :style="{ height: stepHeight(r) + 'px' }">
+                <span class="step-rank">{{ i + 1 }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <!-- 班级汇总 -->
       <div v-if="stats.byClass.length" class="page-card">
         <div class="card-head"><h3>班级成绩汇总</h3></div>
@@ -141,6 +190,12 @@
           <el-table-column prop="studentName" label="姓名" min-width="100" />
           <el-table-column prop="studentNo" label="考号" min-width="120">
             <template #default="{ row }">{{ row.studentNo || '—' }}</template>
+          </el-table-column>
+          <el-table-column prop="gender" label="性别" width="70" align="center">
+            <template #default="{ row }">{{ row.gender || '—' }}</template>
+          </el-table-column>
+          <el-table-column prop="examRoom" label="考场" min-width="110">
+            <template #default="{ row }">{{ row.examRoom || '—' }}</template>
           </el-table-column>
           <el-table-column label="份数" width="70" align="center">
             <template #default="{ row }">{{ row.recordCount || 1 }}</template>
@@ -391,7 +446,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, nextTick } from 'vue'
+import { ref, reactive, computed, onMounted, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import http from '../api'
@@ -405,6 +460,7 @@ const router = useRouter()
 const papers = ref([])
 const paperId = ref(route.query.paperId ? Number(route.query.paperId) : null)
 const className = ref('')
+const examRoom = ref('')
 const dateRange = ref(null)
 const stats = ref(null)
 const loading = ref(false)
@@ -414,6 +470,54 @@ const fmt = v => Number(Number(v || 0).toFixed(1))
 const rate = (v, full) => (Number(full) > 0 ? Number((Number(v) / Number(full) * 100).toFixed(1)) : 0)
 
 const classNames = computed(() => stats.value?.classNames || [])
+const examRooms = computed(() => stats.value?.examRooms || [])
+
+const levelOrder = ['优秀', '良好', '及格', '不及格', '低分']
+const levelColor = {
+  优秀: '#67C23A', 良好: '#409EFF', 及格: '#E6A23C', 不及格: '#F56C6C', 低分: '#909399'
+}
+const levelRules = reactive({ excellent: 90, good: 80, pass: 60, low: 40 })
+let levelFull = null
+function ensureLevelRules() {
+  const full = Number(stats.value?.fullScore || 100)
+  if (levelFull === full) return
+  levelFull = full
+  Object.assign(levelRules, {
+    excellent: Math.round(full * 0.9),
+    good: Math.round(full * 0.8),
+    pass: Math.round(full * 0.6),
+    low: Math.round(full * 0.4),
+  })
+}
+function resetLevelRules() {
+  levelFull = null
+  ensureLevelRules()
+}
+function levelOf(score) {
+  const v = Number(score) || 0
+  if (v >= levelRules.excellent) return '优秀'
+  if (v >= levelRules.good) return '良好'
+  if (v >= levelRules.pass) return '及格'
+  if (v >= levelRules.low) return '不及格'
+  return '低分'
+}
+function genderKey(g) {
+  return g === '女' ? 'female' : (g === '男' ? 'male' : 'unknown')
+}
+function genderIcon(g) {
+  return ({ 女: '👧', 男: '👦' })[g] || '🧑'
+}
+function stepHeight(r) {
+  const rate = Number(r.scoreRate) || 0
+  return Math.max(14, Math.round(rate / 100 * 180))
+}
+const rankingForLadder = computed(() => [...(stats.value?.ranking || [])]
+  .sort((a, b) => Number(b.totalScore || 0) - Number(a.totalScore || 0)))
+const levelCounts = computed(() => {
+  const m = Object.fromEntries(levelOrder.map(l => [l, 0]))
+  for (const r of rankingForLadder.value) m[levelOf(r.totalScore)]++
+  return m
+})
 const distLabels = computed(() => (stats.value?.distribution || []).map(d => d.label))
 const distValues = computed(() => (stats.value?.distribution || []).map(d => d.count))
 const lineValues = computed(() => (stats.value?.scoreLine || []).map(p => Number(p.score)))
@@ -474,11 +578,13 @@ async function load() {
   try {
     const params = { paperId: paperId.value }
     if (className.value) params.className = className.value
+    if (examRoom.value) params.examRoom = examRoom.value
     if (dateRange.value?.length === 2) {
       params.startDate = dateRange.value[0]
       params.endDate = dateRange.value[1]
     }
     stats.value = await http.get('/grading/stats', { params })
+    ensureLevelRules()
   } catch {
     stats.value = null
   } finally {
@@ -496,16 +602,16 @@ async function exportRanking() {
     const XLSX = await import('xlsx')
     const rows = list.map(r => [
       r.rank, r.className || '', r.studentName || '', r.studentNo || '',
-      r.recordCount || 1, fmt(r.objectiveScore), fmt(r.subjectiveScore),
-      fmt(r.totalScore), fmt(r.scoreRate),
+      r.gender || '', r.examRoom || '', r.recordCount || 1,
+      fmt(r.objectiveScore), fmt(r.subjectiveScore), fmt(r.totalScore), fmt(r.scoreRate),
       String(r.createTime || '').replace('T', ' ').slice(0, 19),
     ])
     const ws = XLSX.utils.aoa_to_sheet([
-      ['名次', '班级', '姓名', '考号', '份数', '客观题', '主观题', '总分', '得分率(%)', '阅卷时间'],
+      ['名次', '班级', '姓名', '考号', '性别', '考场', '份数', '客观题', '主观题', '总分', '得分率(%)', '阅卷时间'],
       ...rows,
     ])
     ws['!cols'] = [
-      { wch: 6 }, { wch: 12 }, { wch: 10 }, { wch: 14 }, { wch: 6 },
+      { wch: 6 }, { wch: 12 }, { wch: 10 }, { wch: 14 }, { wch: 6 }, { wch: 12 }, { wch: 6 },
       { wch: 8 }, { wch: 8 }, { wch: 8 }, { wch: 10 }, { wch: 20 },
     ]
     const wb = XLSX.utils.book_new()
@@ -890,6 +996,35 @@ onMounted(async () => {
 .gd-stem.big { font-size: 24px; font-weight: 700; padding: 14px 18px; }
 .gd-ocr-text { margin-top: 8px; font-size: 13px; color: #67C23A; background: #f6ffed; padding: 6px 10px; border-radius: 4px; }
 
+/* ---------- 成绩阶梯图 ---------- */
+.ladder-config { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; font-size: 12px; color: #606266; }
+.ladder-config label { display: inline-flex; align-items: center; gap: 4px; }
+.ladder-config .el-input-number { width: 92px; }
+.config-label { font-weight: 700; color: #303133; }
+.config-hint { color: #a8abb2; font-size: 11px; }
+.level-legend { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.level-chip { padding: 3px 10px; border: 1px solid var(--lv); border-radius: 12px; color: var(--lv); font-size: 12px; background: #fff; }
+.ladder-scroll { overflow-x: auto; padding-bottom: 8px; }
+.ladder-track { display: flex; align-items: flex-end; gap: 10px; min-height: 300px; width: max-content; padding: 8px 4px 0; }
+.ladder-col { width: 96px; flex: 0 0 96px; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; }
+.person-card {
+  width: 100%; min-height: 104px; padding: 8px 6px; border-radius: 10px 10px 0 0;
+  background: #fff; border: 1px solid var(--lv); border-bottom: none;
+  box-shadow: 0 -2px 10px rgba(0, 0, 0, .06); text-align: center;
+}
+.person-avatar { width: 42px; height: 42px; line-height: 42px; border-radius: 50%; margin: 0 auto 4px; font-size: 24px; background: #f4f4f5; }
+.person-card.gender-female .person-avatar { background: #fef0f5; }
+.person-card.gender-male .person-avatar { background: #ecf5ff; }
+.person-name { font-weight: 700; font-size: 13px; color: #303133; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.person-score { color: var(--lv); font-weight: 700; font-size: 14px; margin-top: 2px; }
+.person-level { display: inline-block; margin-top: 3px; padding: 1px 6px; border-radius: 8px; font-size: 10px; color: #fff; background: var(--lv); }
+.person-room { font-size: 10px; color: #909399; margin-top: 2px; }
+.ladder-step {
+  width: 100%; min-height: 14px; position: relative; border-radius: 0 0 3px 3px;
+  background: linear-gradient(180deg, var(--lv), rgba(255, 255, 255, .25)); transition: height .35s ease;
+}
+.step-rank { position: absolute; left: 50%; bottom: 6px; transform: translateX(-50%); color: #fff; font-size: 12px; font-weight: 700; text-shadow: 0 1px 2px rgba(0, 0, 0, .35); }
+
 @media (max-width: 768px) {
   .kpi-grid { grid-template-columns: repeat(2, 1fr); gap: 10px; }
   .kpi-card { padding: 12px; }
@@ -897,5 +1032,7 @@ onMounted(async () => {
   .metric-strip { grid-template-columns: repeat(2, 1fr); padding: 10px; }
   .chart-grid { grid-template-columns: 1fr; }
   .hbar-name { width: 70px; }
+  .ladder-track { gap: 6px; }
+  .ladder-col { width: 84px; flex-basis: 84px; }
 }
 </style>
