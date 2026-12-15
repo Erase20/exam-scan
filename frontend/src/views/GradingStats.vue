@@ -21,11 +21,6 @@
             <el-option v-for="c in classNames" :key="c" :label="c" :value="c" />
           </el-select>
         </el-form-item>
-        <el-form-item label="考场">
-          <el-select v-model="examRoom" clearable placeholder="全部考场" style="width:150px" @change="load">
-            <el-option v-for="r in examRooms" :key="r" :label="r" :value="r" />
-          </el-select>
-        </el-form-item>
         <el-form-item label="阅卷日期">
           <el-date-picker v-model="dateRange" type="daterange" value-format="YYYY-MM-DD"
                           start-placeholder="开始" end-placeholder="结束" range-separator="至"
@@ -38,7 +33,6 @@
       <div class="scope-tip">
         当前范围：<b>{{ stats?.paper?.title || '—' }}</b>
         <span v-if="className">· {{ className }}</span>
-        <span v-if="examRoom">· {{ examRoom }}</span>
         <span v-if="dateRange?.length === 2">· {{ dateRange[0] }} 至 {{ dateRange[1] }}</span>
         <span v-if="stats">· 共 {{ stats.count }} 份有效成绩</span>
         <span class="tip-note">（及格线 {{ fmt(stats?.passLine) }} 分，优秀线 {{ fmt(stats?.excellentLine) }} 分）</span>
@@ -108,7 +102,7 @@
       <div v-if="rankingForLadder.length" class="page-card">
         <div class="card-head">
           <h3>成绩阶梯图</h3>
-          <span>按总分从高到低从左到右 · 人物卡区分男女 · {{ className || '全部班级' }}{{ examRoom ? ' / ' + examRoom : '' }}</span>
+          <span>按总分从高到低从左到右 · 人物卡区分男女 · {{ className || '全部班级' }}</span>
         </div>
         <div class="ladder-config">
           <span class="config-label">等级线（分）</span>
@@ -137,7 +131,6 @@
                 <div class="person-name">{{ r.studentName || '未识别' }}</div>
                 <div class="person-score">{{ fmt(r.totalScore) }} 分</div>
                 <div class="person-level">{{ levelOf(r.totalScore) }}</div>
-                <div v-if="r.examRoom" class="person-room">{{ r.examRoom }}</div>
               </div>
               <div class="ladder-step" :style="{ height: stepHeight(r) + 'px' }">
                 <span class="step-rank">{{ i + 1 }}</span>
@@ -193,9 +186,6 @@
           </el-table-column>
           <el-table-column prop="gender" label="性别" width="70" align="center">
             <template #default="{ row }">{{ row.gender || '—' }}</template>
-          </el-table-column>
-          <el-table-column prop="examRoom" label="考场" min-width="110">
-            <template #default="{ row }">{{ row.examRoom || '—' }}</template>
           </el-table-column>
           <el-table-column label="份数" width="70" align="center">
             <template #default="{ row }">{{ row.recordCount || 1 }}</template>
@@ -460,7 +450,6 @@ const router = useRouter()
 const papers = ref([])
 const paperId = ref(route.query.paperId ? Number(route.query.paperId) : null)
 const className = ref('')
-const examRoom = ref('')
 const dateRange = ref(null)
 const stats = ref(null)
 const loading = ref(false)
@@ -470,7 +459,6 @@ const fmt = v => Number(Number(v || 0).toFixed(1))
 const rate = (v, full) => (Number(full) > 0 ? Number((Number(v) / Number(full) * 100).toFixed(1)) : 0)
 
 const classNames = computed(() => stats.value?.classNames || [])
-const examRooms = computed(() => stats.value?.examRooms || [])
 
 const levelOrder = ['优秀', '良好', '及格', '不及格', '低分']
 const levelColor = {
@@ -578,7 +566,6 @@ async function load() {
   try {
     const params = { paperId: paperId.value }
     if (className.value) params.className = className.value
-    if (examRoom.value) params.examRoom = examRoom.value
     if (dateRange.value?.length === 2) {
       params.startDate = dateRange.value[0]
       params.endDate = dateRange.value[1]
@@ -602,16 +589,16 @@ async function exportRanking() {
     const XLSX = await import('xlsx')
     const rows = list.map(r => [
       r.rank, r.className || '', r.studentName || '', r.studentNo || '',
-      r.gender || '', r.examRoom || '', r.recordCount || 1,
+      r.gender || '', r.recordCount || 1,
       fmt(r.objectiveScore), fmt(r.subjectiveScore), fmt(r.totalScore), fmt(r.scoreRate),
       String(r.createTime || '').replace('T', ' ').slice(0, 19),
     ])
     const ws = XLSX.utils.aoa_to_sheet([
-      ['名次', '班级', '姓名', '考号', '性别', '考场', '份数', '客观题', '主观题', '总分', '得分率(%)', '阅卷时间'],
+      ['名次', '班级', '姓名', '考号', '性别', '份数', '客观题', '主观题', '总分', '得分率(%)', '阅卷时间'],
       ...rows,
     ])
     ws['!cols'] = [
-      { wch: 6 }, { wch: 12 }, { wch: 10 }, { wch: 14 }, { wch: 6 }, { wch: 12 }, { wch: 6 },
+      { wch: 6 }, { wch: 12 }, { wch: 10 }, { wch: 14 }, { wch: 6 }, { wch: 6 },
       { wch: 8 }, { wch: 8 }, { wch: 8 }, { wch: 10 }, { wch: 20 },
     ]
     const wb = XLSX.utils.book_new()
@@ -1018,7 +1005,6 @@ onMounted(async () => {
 .person-name { font-weight: 700; font-size: 13px; color: #303133; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .person-score { color: var(--lv); font-weight: 700; font-size: 14px; margin-top: 2px; }
 .person-level { display: inline-block; margin-top: 3px; padding: 1px 6px; border-radius: 8px; font-size: 10px; color: #fff; background: var(--lv); }
-.person-room { font-size: 10px; color: #909399; margin-top: 2px; }
 .ladder-step {
   width: 100%; min-height: 14px; position: relative; border-radius: 0 0 3px 3px;
   background: linear-gradient(180deg, var(--lv), rgba(255, 255, 255, .25)); transition: height .35s ease;

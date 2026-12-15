@@ -46,8 +46,7 @@ public class GradeStatsService {
     private static final BigDecimal EXCELLENT_LINE_RATE = new BigDecimal("0.85");
 
     /** 本场考试成绩统计（paperId 为空时统计全部阅卷记录） */
-    public Map<String, Object> stats(Long paperId, String className, String startDate, String endDate,
-                                     String examRoom) {
+    public Map<String, Object> stats(Long paperId, String className, String startDate, String endDate) {
         Paper paper = null;
         if (paperId != null) {
             paper = paperMapper.selectById(paperId);
@@ -82,30 +81,14 @@ public class GradeStatsService {
         List<String> classNames = base.stream()
                 .map(g -> displayClass(g.getClassName()))
                 .distinct().sorted().collect(Collectors.toList());
-        // 按考号关联考生库，取得性别与考场（下拉与成绩明细共用）
+        // 按考号关联考生库，取得性别（成绩明细与阶梯人物卡共用）
         Map<String, Student> studentByNo = loadStudentByNo(base);
-        List<String> examRooms = base.stream()
-                .map(g -> studentByNo.get(normalizeNo(g.getStudentNo())))
-                .filter(Objects::nonNull)
-                .map(Student::getExamRoom)
-                .filter(v -> v != null && !v.isBlank())
-                .map(String::trim)
-                .distinct().sorted().collect(Collectors.toList());
 
         List<GradeSheet> rows = (className == null || className.isBlank())
                 ? base
                 : base.stream()
                     .filter(g -> className.equals(displayClass(g.getClassName())))
                     .collect(Collectors.toList());
-        if (examRoom != null && !examRoom.isBlank()) {
-            String room = examRoom.trim();
-            rows = rows.stream()
-                    .filter(g -> {
-                        Student s = studentByNo.get(normalizeNo(g.getStudentNo()));
-                        return s != null && room.equals(s.getExamRoom());
-                    })
-                    .collect(Collectors.toList());
-        }
         // 同一考生（学号+班级+姓名一致且均已填写）的多条记录合并为一条成绩，避免重复计入
         rows = mergeByIdentity(rows);
 
@@ -152,7 +135,6 @@ public class GradeStatsService {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("paper", paperInfo(paper));
         out.put("classNames", classNames);
-        out.put("examRooms", examRooms);
         out.put("count", count);
         out.put("fullScore", scale1(full));
         out.put("sumScore", scale1(sum));
@@ -280,7 +262,6 @@ public class GradeStatsService {
             Student stu = no == null ? null : studentByNo.get(normalizeNo(no));
             m.put("studentNo", no);
             m.put("gender", stu == null ? null : stu.getGender());
-            m.put("examRoom", stu == null ? null : stu.getExamRoom());
             m.put("recordCount", group.size());
             m.put("objectiveScore", scale1(obj));
             m.put("subjectiveScore", scale1(subj));

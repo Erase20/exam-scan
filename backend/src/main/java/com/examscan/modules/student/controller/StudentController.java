@@ -42,15 +42,13 @@ public class StudentController {
     @PostMapping
     public R<Student> add(@RequestBody Map<String, String> body) {
         return R.ok(service.add(body.get("studentNo"), body.get("name"),
-                body.get("className"), body.get("grade"),
-                body.get("gender"), body.get("examRoom")));
+                body.get("className"), body.get("grade"), body.get("gender")));
     }
 
     @PostMapping("/{id}")
     public R<Student> update(@PathVariable Long id, @RequestBody Map<String, String> body) {
         return R.ok(service.update(id, body.get("studentNo"), body.get("name"),
-                body.get("className"), body.get("grade"),
-                body.get("gender"), body.get("examRoom")));
+                body.get("className"), body.get("grade"), body.get("gender")));
     }
 
     @DeleteMapping("/{id}")

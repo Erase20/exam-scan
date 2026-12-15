@@ -38,7 +38,6 @@
         <el-table-column prop="className" label="班级" width="120" />
         <el-table-column prop="grade" label="年级" width="100" />
         <el-table-column prop="gender" label="性别" width="80" />
-        <el-table-column prop="examRoom" label="考场" width="120" />
         <el-table-column label="参加试卷" min-width="170">
           <template #default="{ row }">
             <template v-if="row.exams?.length">
@@ -92,9 +91,6 @@
             <el-option label="女" value="女" />
           </el-select>
         </el-form-item>
-        <el-form-item label="考场">
-          <el-input v-model="editForm.examRoom" placeholder="如：第一考场" />
-        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="editVisible = false">取消</el-button>
@@ -123,7 +119,7 @@ const classOptions = computed(() => {
 })
 const editVisible = ref(false); const saving = ref(false); const exporting = ref(false)
 const selected = ref([]); const batchDeleting = ref(false)
-const editForm = ref({ id: null, studentNo: '', name: '', className: '', grade: '', gender: '', examRoom: '' })
+const editForm = ref({ id: null, studentNo: '', name: '', className: '', grade: '', gender: '' })
 
 async function load() {
   loading.value = true
@@ -145,8 +141,8 @@ async function load() {
 function openEdit(row) {
   editForm.value = row
     ? { id: row.id, studentNo: row.studentNo, name: row.name, className: row.className, grade: row.grade,
-        gender: row.gender || '', examRoom: row.examRoom || '' }
-    : { id: null, studentNo: '', name: '', className: '', grade: '', gender: '', examRoom: '' }
+        gender: row.gender || '' }
+    : { id: null, studentNo: '', name: '', className: '', grade: '', gender: '' }
   editVisible.value = true
 }
 
