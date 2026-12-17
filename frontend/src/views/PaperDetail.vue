@@ -62,7 +62,7 @@
             </div>
           </div>
           <div class="head-rule"></div>
-          <p class="p-stem"><b>{{ curQ.no }}．</b><span v-html="curQ.stemHtml"></span></p>
+          <p class="p-stem"><b>{{ curQ.no }}．</b><span v-html="answerVisible ? curQ.stemHtmlWithAns : curQ.stemHtml"></span></p>
           <div v-if="curQ.images.length" class="p-imgs">
             <img v-for="(u, i) in curQ.images" :key="i" :src="u" alt="">
           </div>
@@ -71,9 +71,6 @@
           </p>
           <p v-if="curQ.ansHtml && answerVisible" class="p-extra" v-html="curQ.ansHtml"></p>
           <div v-else-if="showAnswer && answerVisible" class="p-extra p-extra-empty">本题无答案信息</div>
-          <div v-else-if="showAnswer && !answerVisible" class="p-extra p-extra-wait no-print">
-            答案将在 {{ answerDelaySec }} 秒后显示…
-          </div>
           <div class="single-nav no-print">
             <el-button :disabled="singleIdx === 0" @click="singleIdx--">← 上一题</el-button>
             <el-button :disabled="singleIdx >= previewList.length - 1" @click="singleIdx++">下一题 →</el-button>
@@ -91,7 +88,7 @@
           <div v-for="(q, qi) in sec.questions" :key="q.key" class="p-q" draggable="true"
                title="双击编辑；拖到 Word/PPT/Excel 可生成题目链接"
                @dragstart="onPreviewDragStart($event, q)" @dblclick="onPreviewDblClick($event, q.key)">
-            <p class="p-stem"><b>{{ qi + 1 }}．</b><span v-html="q.stemHtml"></span></p>
+            <p class="p-stem"><b>{{ qi + 1 }}．</b><span v-html="answerVisible ? q.stemHtmlWithAns : q.stemHtml"></span></p>
             <div v-if="q.images.length" class="p-imgs">
               <img v-for="(u, i) in q.images" :key="i" :src="u" alt="">
             </div>
@@ -99,9 +96,6 @@
               <span v-for="o in q.opts" :key="o.key">{{ o.key }}．{{ o.content }}　　</span>
             </p>
             <p v-if="q.ansHtml && answerVisible" class="p-extra" v-html="q.ansHtml"></p>
-            <div v-else-if="showAnswer && !answerVisible" class="p-extra p-extra-wait no-print">
-              答案将在 {{ answerDelaySec }} 秒后显示…
-            </div>
           </div>
         </div>
       </div>
@@ -209,11 +203,12 @@ const previewSections = computed(() => Object.entries(sections.value).map(([secN
     const answers = showAnswer.value
       ? splitAnswers(q.answer).map(a => q.qType === 'CHOICE' ? remapAns(row, a) : a)
       : []
-    let stem = escHtml(q.stem || '').trim()
+    const stem = escHtml(q.stem || '').trim()
+    let stemWithAns = stem
     let leftover = []
     if (answers.length && canFill(q.qType)) {
       let i = 0
-      stem = stem.replace(BLANK_RE, m => i < answers.length
+      stemWithAns = stem.replace(BLANK_RE, m => i < answers.length
         ? `<span class="blank-ans">（${escHtml(answers[i++])}）</span>` : m)
       leftover = answers.slice(i)
     }
@@ -232,6 +227,7 @@ const previewSections = computed(() => Object.entries(sections.value).map(([secN
       questionId: q.id,
       stemText: String(q.stem || '').replace(/\s+/g, ' ').trim(),
       stemHtml: stem,
+      stemHtmlWithAns: stemWithAns,
       ansHtml: parts.join(''),
       images: imgList(q.imagePath),
       opts: opts(row),
@@ -614,7 +610,6 @@ onMounted(load)
   font-size: 18px; line-height: 1.8;
 }
 .single-sheet .p-extra-empty { color: #909399; background: #f5f7fa; border-left-color: #c0c4cc; }
-.p-extra-wait { color: #909399; background: #f5f7fa; border-left-color: #c0c4cc; font-size: 13px; }
 .single-nav { display: flex; justify-content: center; gap: 18px; margin-top: 36px; }
 
 /* 全屏：auto margin 让内容整体居中；超出一屏时仍可正常滚动 */
