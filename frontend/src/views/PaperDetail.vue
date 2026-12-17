@@ -36,6 +36,8 @@
         <el-input-number v-model="answerDelaySec" size="small" :min="0" :max="30" :step="0.5"
                          controls-position="right" style="width:88px" :disabled="!showAnswer || !answerDelay" />
         <span style="font-size:12px;color:#909399">秒后显示</span>
+        <el-button size="small" :disabled="!showAnswer" title="按题型和题干字数推荐答案缓出时间"
+                   @click="applyRecommendedAnswerDelay">推荐</el-button>
         <el-switch v-model="singleMode" active-text="单题模式" inactive-text="整卷模式" />
         <span style="font-size:12px;color:#909399">显示答案时：填空题答案逐空填入空位，选择/判断填入括号，其余题型答案标注在题后</span>
         <el-button type="primary" style="margin-left:auto" @click="printPaper">打印 / 另存 PDF</el-button>
@@ -57,6 +59,8 @@
               <el-input-number v-model="autoNextSec" size="small" :min="1" :max="60" :step="1"
                                controls-position="right" style="width:88px" :disabled="!autoNext" />
               <span>秒</span>
+              <el-button size="small" :disabled="!curQ" title="按题型、题干字数和图片推荐停留时间"
+                         @click="applyRecommendedAutoNext">推荐</el-button>
               <span class="progress-chip">{{ singleIdx + 1 }} / {{ previewList.length }}</span>
               <el-button size="small" type="warning" plain @click="toggleFull">{{ isFull ? '退出全屏' : '⛶ 全屏显示' }}</el-button>
             </div>
@@ -178,10 +182,16 @@ const pickerVisible = ref(false); const pickerTarget = ref(null)  // null=添加
 const preview = ref(false)
 const showAnswer = ref(false)
 // 单题自动翻页与答案缓出偏好（记住上次设置）
+const savedNum = (key, fallback) => {
+  const v = localStorage.getItem(key)
+  if (v == null || v === '') return fallback
+  const n = Number(v)
+  return Number.isFinite(n) ? n : fallback
+}
 const autoNext = ref(localStorage.getItem('examAutoNext') === '1')
-const autoNextSec = ref(Number(localStorage.getItem('examAutoNextSec')) || 5)
+const autoNextSec = ref(Math.max(1, savedNum('examAutoNextSec', 15)))
 const answerDelay = ref(localStorage.getItem('examAnswerDelay') === '1')
-const answerDelaySec = ref(Number(localStorage.getItem('examAnswerDelaySec')) || 2)
+const answerDelaySec = ref(Math.max(0, savedNum('examAnswerDelaySec', 3)))
 const answerVisible = ref(false)
 let nextTimer = null
 let answerTimer = null
@@ -252,7 +262,7 @@ function resetAutoNext() {
   nextTimer = null
   if (!preview.value || !singleMode.value || !autoNext.value) return
   if (singleIdx.value >= previewList.value.length - 1) return
-  const sec = Math.max(1, Number(autoNextSec.value) || 5)
+  const sec = Math.max(1, Number(autoNextSec.value) || 15)
   nextTimer = setTimeout(() => {
     nextTimer = null
     if (singleIdx.value < previewList.value.length - 1) singleIdx.value++
@@ -282,6 +292,38 @@ watch(autoNext, v => localStorage.setItem('examAutoNext', v ? '1' : '0'))
 watch(autoNextSec, v => localStorage.setItem('examAutoNextSec', String(v)))
 watch(answerDelay, v => localStorage.setItem('examAnswerDelay', v ? '1' : '0'))
 watch(answerDelaySec, v => localStorage.setItem('examAnswerDelaySec', String(v)))
+
+/** 按题型/字数/图片给出推荐时间：中文审题约 5 字/秒 */
+const clamp = (v, min, max) => Math.min(max, Math.max(min, v))
+const textLen = q => String(q?.stemText || '').replace(/\s/g, '').length
+
+function recommendedAutoNextSec(q) {
+  if (!q) return 15
+  const think = ['CHOICE', 'JUDGE'].includes(q.qType) ? 8 : (q.qType === 'FILL' ? 14 : 30)
+  let sec = Math.ceil(textLen(q) / 5) + think + (q.images?.length || 0) * 5
+  // 若答案会缓出，需把答案展示时间也算进去，避免答案刚出现就翻页
+  if (answerDelay.value) sec += Math.max(0, Number(answerDelaySec.value) || 0) + 3
+  return clamp(Math.round(sec), 5, 60)
+}
+function applyRecommendedAutoNext() {
+  autoNextSec.value = recommendedAutoNextSec(curQ.value)
+  autoNext.value = true
+}
+
+function recommendedAnswerDelaySec(q) {
+  if (!q) return 3
+  let sec = q.qType === 'JUDGE' ? 2 : (q.qType === 'CHOICE' ? 3 : (q.qType === 'FILL' ? 4 : 8))
+  if (textLen(q) > 80) sec += 2
+  if ((q.images?.length || 0) > 0) sec += 1
+  return clamp(Math.round(sec), 0, 30)
+}
+function applyRecommendedAnswerDelay() {
+  const list = singleMode.value && curQ.value ? [curQ.value] : previewList.value
+  if (!list.length) return
+  const avg = list.reduce((s, q) => s + recommendedAnswerDelaySec(q), 0) / list.length
+  answerDelaySec.value = clamp(Math.round(avg), 0, 30)
+  answerDelay.value = true
+}
 
 /** 单题卡片全屏（Fullscreen API），Esc 或再次点击退出 */
 const singleSheet = ref(null)
