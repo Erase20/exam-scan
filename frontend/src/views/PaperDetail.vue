@@ -313,12 +313,12 @@ function applyRecommendedAutoNext() {
 }
 watch(autoRecommend, v => {
   localStorage.setItem('examAutoRecommend', v ? '1' : '0')
-  if (v) applyRecommendedAutoNext()
-  else autoNextSec.value = 15
+  if (v && preview.value) applyRecommendedAutoNext()
+  else if (!v) autoNextSec.value = 15
 }, { immediate: true })
-// 智能推荐开启时，切题或答案时长变化都会重新计算当前题停留时间
-watch([autoRecommend, singleIdx, previewList, answerDelay, answerDelaySec], () => {
-  if (autoRecommend.value) applyRecommendedAutoNext()
+// 智能推荐开启时，进入预览、切题或答案时长变化都会重新计算当前题停留时间
+watch([autoRecommend, preview, singleMode, singleIdx, answerDelay, answerDelaySec], () => {
+  if (autoRecommend.value && preview.value) applyRecommendedAutoNext()
 }, { immediate: true })
 
 function recommendedAnswerDelaySec(q) {
