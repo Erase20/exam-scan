@@ -31,6 +31,11 @@
         <el-button @click="preview = false">← 返回编辑</el-button>
         <span style="font-weight:600">{{ singleMode ? '单题预览' : '试卷预览' }}</span>
         <el-switch v-model="showAnswer" active-text="显示答案" inactive-text="隐藏答案" />
+        <el-switch v-model="answerDelay" active-text="答案缓出" inactive-text="立即显示"
+                   :disabled="!showAnswer" />
+        <el-input-number v-model="answerDelaySec" size="small" :min="0" :max="30" :step="0.5"
+                         controls-position="right" style="width:88px" :disabled="!showAnswer || !answerDelay" />
+        <span style="font-size:12px;color:#909399">秒后显示</span>
         <el-switch v-model="singleMode" active-text="单题模式" inactive-text="整卷模式" />
         <span style="font-size:12px;color:#909399">显示答案时：填空题答案逐空填入空位，选择/判断填入括号，其余题型答案标注在题后</span>
         <el-button type="primary" style="margin-left:auto" @click="printPaper">打印 / 另存 PDF</el-button>
@@ -47,6 +52,11 @@
             </div>
             <div class="single-tools">
               <el-switch v-model="showAnswer" active-text="显示答案" inactive-text="隐藏答案" />
+              <el-switch v-model="autoNext" active-text="自动下一题" inactive-text="手动翻页" />
+              <span>停留</span>
+              <el-input-number v-model="autoNextSec" size="small" :min="1" :max="60" :step="1"
+                               controls-position="right" style="width:88px" :disabled="!autoNext" />
+              <span>秒</span>
               <span class="progress-chip">{{ singleIdx + 1 }} / {{ previewList.length }}</span>
               <el-button size="small" type="warning" plain @click="toggleFull">{{ isFull ? '退出全屏' : '⛶ 全屏显示' }}</el-button>
             </div>
@@ -59,8 +69,11 @@
           <p v-if="curQ.opts.length" class="p-opts">
             <span v-for="o in curQ.opts" :key="o.key">{{ o.key }}．{{ o.content }}</span>
           </p>
-          <p v-if="curQ.ansHtml" class="p-extra" v-html="curQ.ansHtml"></p>
-          <div v-else-if="showAnswer" class="p-extra p-extra-empty">本题无答案信息</div>
+          <p v-if="curQ.ansHtml && answerVisible" class="p-extra" v-html="curQ.ansHtml"></p>
+          <div v-else-if="showAnswer && answerVisible" class="p-extra p-extra-empty">本题无答案信息</div>
+          <div v-else-if="showAnswer && !answerVisible" class="p-extra p-extra-wait no-print">
+            答案将在 {{ answerDelaySec }} 秒后显示…
+          </div>
           <div class="single-nav no-print">
             <el-button :disabled="singleIdx === 0" @click="singleIdx--">← 上一题</el-button>
             <el-button :disabled="singleIdx >= previewList.length - 1" @click="singleIdx++">下一题 →</el-button>
@@ -85,7 +98,10 @@
             <p v-if="q.opts.length" class="p-opts">
               <span v-for="o in q.opts" :key="o.key">{{ o.key }}．{{ o.content }}　　</span>
             </p>
-            <p v-if="q.ansHtml" class="p-extra" v-html="q.ansHtml"></p>
+            <p v-if="q.ansHtml && answerVisible" class="p-extra" v-html="q.ansHtml"></p>
+            <div v-else-if="showAnswer && !answerVisible" class="p-extra p-extra-wait no-print">
+              答案将在 {{ answerDelaySec }} 秒后显示…
+            </div>
           </div>
         </div>
       </div>
@@ -153,7 +169,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import http, { Q_TYPE_LABELS } from '../api'
@@ -167,6 +183,14 @@ const pickerVisible = ref(false); const pickerTarget = ref(null)  // null=添加
 // ---------- 试卷预览 ----------
 const preview = ref(false)
 const showAnswer = ref(false)
+// 单题自动翻页与答案缓出偏好（记住上次设置）
+const autoNext = ref(localStorage.getItem('examAutoNext') === '1')
+const autoNextSec = ref(Number(localStorage.getItem('examAutoNextSec')) || 5)
+const answerDelay = ref(localStorage.getItem('examAnswerDelay') === '1')
+const answerDelaySec = ref(Number(localStorage.getItem('examAnswerDelaySec')) || 2)
+const answerVisible = ref(false)
+let nextTimer = null
+let answerTimer = null
 const CN_NUMS = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十']
 const cnNum = i => CN_NUMS[i] || String(i + 1)
 const fmtNum = n => String(Number(n ?? 0)).replace(/\.0$/, '')
@@ -226,6 +250,43 @@ const previewList = computed(() => previewSections.value.flatMap((sec, si) =>
   sec.questions.map((q, qi) => ({ ...q, secName: sec.name, secIdx: si, no: qi + 1 }))))
 const curQ = computed(() => previewList.value[singleIdx.value] || null)
 
+/** 单题自动翻页：末题停止；任何手动翻页都会重新计时 */
+function resetAutoNext() {
+  clearTimeout(nextTimer)
+  nextTimer = null
+  if (!preview.value || !singleMode.value || !autoNext.value) return
+  if (singleIdx.value >= previewList.value.length - 1) return
+  const sec = Math.max(1, Number(autoNextSec.value) || 5)
+  nextTimer = setTimeout(() => {
+    nextTimer = null
+    if (singleIdx.value < previewList.value.length - 1) singleIdx.value++
+  }, sec * 1000)
+}
+
+/** 答案缓出：开启后按设定延迟呈现，切题/关答案时立即重置 */
+function resetAnswerReveal() {
+  clearTimeout(answerTimer)
+  answerTimer = null
+  answerVisible.value = false
+  if (!preview.value || !showAnswer.value) return
+  if (!answerDelay.value) {
+    answerVisible.value = true
+    return
+  }
+  const sec = Math.max(0, Number(answerDelaySec.value) || 0)
+  answerTimer = setTimeout(() => {
+    answerTimer = null
+    answerVisible.value = true
+  }, sec * 1000)
+}
+
+watch([preview, singleMode, autoNext, autoNextSec, singleIdx], resetAutoNext, { immediate: true })
+watch([preview, showAnswer, answerDelay, answerDelaySec, singleIdx], resetAnswerReveal, { immediate: true })
+watch(autoNext, v => localStorage.setItem('examAutoNext', v ? '1' : '0'))
+watch(autoNextSec, v => localStorage.setItem('examAutoNextSec', String(v)))
+watch(answerDelay, v => localStorage.setItem('examAnswerDelay', v ? '1' : '0'))
+watch(answerDelaySec, v => localStorage.setItem('examAnswerDelaySec', String(v)))
+
 /** 单题卡片全屏（Fullscreen API），Esc 或再次点击退出 */
 const singleSheet = ref(null)
 const isFull = ref(false)
@@ -262,6 +323,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onPreviewKey)
   document.removeEventListener('fullscreenchange', onFsChange)
+  clearTimeout(nextTimer)
+  clearTimeout(answerTimer)
 })
 
 function printPaper() { window.print() }
@@ -551,6 +614,7 @@ onMounted(load)
   font-size: 18px; line-height: 1.8;
 }
 .single-sheet .p-extra-empty { color: #909399; background: #f5f7fa; border-left-color: #c0c4cc; }
+.p-extra-wait { color: #909399; background: #f5f7fa; border-left-color: #c0c4cc; font-size: 13px; }
 .single-nav { display: flex; justify-content: center; gap: 18px; margin-top: 36px; }
 
 /* 全屏：auto margin 让内容整体居中；超出一屏时仍可正常滚动 */
