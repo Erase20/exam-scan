@@ -292,15 +292,6 @@ watch([preview, singleMode, autoNext, autoNextSec, singleIdx], resetAutoNext, { 
 watch([preview, showAnswer, answerDelay, answerDelaySec, singleIdx], resetAnswerReveal, { immediate: true })
 watch(autoNext, v => localStorage.setItem('examAutoNext', v ? '1' : '0'))
 watch(autoNextSec, v => localStorage.setItem('examAutoNextSec', String(v)))
-watch(autoRecommend, v => {
-  localStorage.setItem('examAutoRecommend', v ? '1' : '0')
-  if (v) applyRecommendedAutoNext()
-  else autoNextSec.value = 15
-}, { immediate: true })
-// 智能推荐开启时，切题或答案时长变化都会重新计算当前题停留时间
-watch([autoRecommend, singleIdx, previewList, answerDelay, answerDelaySec], () => {
-  if (autoRecommend.value) applyRecommendedAutoNext()
-}, { immediate: true })
 watch(answerDelay, v => localStorage.setItem('examAnswerDelay', v ? '1' : '0'))
 watch(answerDelaySec, v => localStorage.setItem('examAnswerDelaySec', String(v)))
 
@@ -320,6 +311,15 @@ function applyRecommendedAutoNext() {
   autoNextSec.value = recommendedAutoNextSec(curQ.value)
   autoNext.value = true
 }
+watch(autoRecommend, v => {
+  localStorage.setItem('examAutoRecommend', v ? '1' : '0')
+  if (v) applyRecommendedAutoNext()
+  else autoNextSec.value = 15
+}, { immediate: true })
+// 智能推荐开启时，切题或答案时长变化都会重新计算当前题停留时间
+watch([autoRecommend, singleIdx, previewList, answerDelay, answerDelaySec], () => {
+  if (autoRecommend.value) applyRecommendedAutoNext()
+}, { immediate: true })
 
 function recommendedAnswerDelaySec(q) {
   if (!q) return 3
