@@ -208,6 +208,8 @@
           <el-option label="自定义" value="MANUAL" />
         </el-select>
         <el-button size="small" @click="resetPaperFilter">重置筛选</el-button>
+        <el-button size="small" type="primary" plain @click="openBackupInput">导入备份</el-button>
+        <input ref="backupInput" type="file" accept=".zip,application/zip" style="display:none" @change="importBackup">
         <el-button size="small" @click="addFolder">＋ 新建文件夹</el-button>
         <el-button size="small" type="danger" plain :disabled="!currentFolder" @click="delFolder">
           删除当前文件夹
@@ -271,6 +273,7 @@
                   <el-dropdown-item command="inline">试卷 + 答案填在相应位置</el-dropdown-item>
                   <el-dropdown-item command="separate">试卷 + 答案页（末页集中）</el-dropdown-item>
                   <el-dropdown-item command="sheet" divided>Word + 答题卡（答题卡在后）</el-dropdown-item>
+                  <el-dropdown-item command="backup" divided>备份包（ZIP，可重新导入）</el-dropdown-item>
                 </el-dropdown-menu>
               </template>
             </el-dropdown>
@@ -433,6 +436,7 @@ function onQuestionSaved(saved) {
 
 // ---------- 公共 ----------
 const paperSel = ref([]); const paperDelLoading = ref(false)
+const backupInput = ref(null)
 async function delPapersBatch() {
   paperDelLoading.value = true
   try {
@@ -546,6 +550,7 @@ async function renameTitle(row) {
 }
 
 async function exportPaper(id, mode = 'none') {
+  if (mode === 'backup') return exportBackup(id)
   const resp = await fetch(`/api/paper/${id}/export?answerMode=${mode}`)
   const blob = await resp.blob()
   const cd = resp.headers.get('Content-Disposition') || ''
@@ -556,6 +561,39 @@ async function exportPaper(id, mode = 'none') {
   a.href = URL.createObjectURL(blob)
   a.download = name
   a.click()
+}
+
+async function exportBackup(id) {
+  const resp = await fetch(`/api/paper/${id}/export/backup`)
+  if (!resp.ok) {
+    const e = await resp.json().catch(() => ({}))
+    throw new Error(e?.message || '导出备份失败')
+  }
+  const blob = await resp.blob()
+  const cd = resp.headers.get('Content-Disposition') || ''
+  let name = '试卷备份.zip'
+  const m = cd.match(/filename\*=UTF-8''(.+)/)
+  if (m) name = decodeURIComponent(m[1])
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = name
+  a.click()
+  ElMessage.success('备份已导出')
+}
+
+function openBackupInput() { backupInput.value?.click() }
+
+async function importBackup(e) {
+  const file = e.target.files?.[0]
+  e.target.value = ''
+  if (!file) return
+  const fd = new FormData()
+  fd.append('file', file)
+  try {
+    const r = await http.post('/paper/import', fd)
+    ElMessage.success(`已导入为新试卷：${r.paperTitle}（${r.questionCount} 题，${r.totalScore} 分）`)
+    loadPapers()
+  } catch (err) { /* 接口错误由拦截器提示 */ }
 }
 
 async function delPaper(id) {

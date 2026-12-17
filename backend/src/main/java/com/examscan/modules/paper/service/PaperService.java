@@ -17,15 +17,28 @@ import com.examscan.modules.paper.mapper.PaperItemMapper;
 import com.examscan.modules.paper.mapper.PaperMapper;
 import com.examscan.modules.question.entity.Question;
 import com.examscan.modules.question.mapper.QuestionMapper;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.time.LocalDateTime;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 
 /**
  * 组卷服务
@@ -48,6 +61,9 @@ public class PaperService {
     private final AnswerSheetService answerSheetService;
     private final AnswerSheetMapper answerSheetMapper;
     private final ObjectMapper json = new ObjectMapper();
+
+    @Value("${exam-scan.storage.root:./data/storage}")
+    private String storageRoot;
 
     // ---------------- 试卷文件夹（分类管理） ----------------
 
@@ -983,6 +999,289 @@ public class PaperService {
         }
         answerSheetService.generate(paperId, null);
         return 1;
+    }
+
+    // ---------------- 试卷备份与恢复 ----------------
+
+    /** 导出试卷备份 ZIP：paper.json + images/（含题目全文与卷面结构） */
+    public byte[] exportBackup(Long paperId) {
+        Map<String, Object> d = detail(paperId);
+        Paper paper = (Paper) d.get("paper");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) d.get("items");
+        List<Map<String, Object>> questions = new ArrayList<>();
+        List<Map<String, Object>> items = new ArrayList<>();
+        Map<String, String> imageRefs = new LinkedHashMap<>();
+        Map<String, Path> imageFiles = new LinkedHashMap<>();
+        Path root = Paths.get(storageRoot).toAbsolutePath().normalize();
+
+        for (Map<String, Object> row : rows) {
+            PaperItem it = (PaperItem) row.get("item");
+            Question q = (Question) row.get("question");
+            if (it == null || q == null) continue;
+            Map<String, Object> qm = new LinkedHashMap<>();
+            qm.put("refId", String.valueOf(q.getId()));
+            qm.put("qNo", q.getQNo());
+            qm.put("qType", q.getQType());
+            qm.put("sectionOrder", q.getSectionOrder());
+            qm.put("sectionTitle", q.getSectionTitle());
+            qm.put("courseNo", q.getCourseNo());
+            qm.put("seq", q.getSeq());
+            qm.put("stem", q.getStem());
+            qm.put("options", q.getOptions());
+            qm.put("answer", q.getAnswer());
+            qm.put("analysis", q.getAnalysis());
+            qm.put("difficulty", q.getDifficulty());
+            qm.put("score", q.getScore());
+            qm.put("subject", q.getSubject());
+            qm.put("grade", q.getGrade());
+            qm.put("knowledge", q.getKnowledge());
+            qm.put("imagePath", collectImages(q.getImagePath(), root, imageRefs, imageFiles));
+            questions.add(qm);
+
+            Map<String, Object> im = new LinkedHashMap<>();
+            im.put("questionRef", String.valueOf(q.getId()));
+            im.put("sectionNo", it.getSectionNo());
+            im.put("sectionName", it.getSectionName());
+            im.put("qType", it.getQType());
+            im.put("sortNo", it.getSortNo());
+            im.put("score", it.getScore());
+            im.put("optionOrder", it.getOptionOrder());
+            items.add(im);
+        }
+
+        Map<String, Object> pm = new LinkedHashMap<>();
+        pm.put("title", paper.getTitle());
+        pm.put("subject", paper.getSubject());
+        pm.put("grade", paper.getGrade());
+        pm.put("duration", paper.getDuration());
+        pm.put("paperType", paper.getPaperType());
+        pm.put("status", paper.getStatus());
+        pm.put("remark", paper.getRemark());
+        pm.put("totalScore", paper.getTotalScore());
+        pm.put("questionCount", paper.getQuestionCount());
+
+        Map<String, Object> backup = new LinkedHashMap<>();
+        backup.put("format", "examscan-paper-backup");
+        backup.put("version", 1);
+        backup.put("exportedAt", LocalDateTime.now().toString());
+        backup.put("paper", pm);
+        backup.put("questions", questions);
+        backup.put("items", items);
+        backup.put("imageRefs", imageRefs);
+
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        try (ZipOutputStream zos = new ZipOutputStream(bos)) {
+            zos.putNextEntry(new ZipEntry("paper.json"));
+            zos.write(json.writerWithDefaultPrettyPrinter().writeValueAsBytes(backup));
+            zos.closeEntry();
+            for (Map.Entry<String, Path> e : imageFiles.entrySet()) {
+                String entry = imageRefs.get(e.getKey());
+                if (entry == null || !Files.isRegularFile(e.getValue())) continue;
+                zos.putNextEntry(new ZipEntry(entry));
+                Files.copy(e.getValue(), zos);
+                zos.closeEntry();
+            }
+        } catch (Exception e) {
+            throw new BizException("生成备份失败: " + e.getMessage());
+        }
+        return bos.toByteArray();
+    }
+
+    /** 把题图路径换成备份包内的引用标记，并把真实文件登记到 ZIP */
+    private String collectImages(String imagePath, Path root,
+                                 Map<String, String> refs, Map<String, Path> files) {
+        if (imagePath == null || imagePath.isBlank()) return null;
+        List<String> tokens = new ArrayList<>();
+        for (String s : imagePath.split(",")) {
+            String t = s.trim();
+            if (t.isEmpty()) continue;
+            Path p;
+            if (t.startsWith("/files/")) {
+                p = root.resolve(t.substring("/files/".length()).replace('\\', '/')).normalize();
+                if (!p.startsWith(root)) continue;
+            } else {
+                p = Paths.get(t).toAbsolutePath().normalize();
+            }
+            if (!Files.isRegularFile(p)) continue;
+            String token = "img" + (files.size() + 1);
+            files.put(token, p);
+            refs.put(token, "images/" + token + "_" + safeFileName(p.getFileName().toString()));
+            tokens.add(token);
+        }
+        return tokens.isEmpty() ? null : String.join(",", tokens);
+    }
+
+    private String safeFileName(String n) {
+        return (n == null || n.isBlank() ? "image" : n).replaceAll("[^A-Za-z0-9._-]", "_");
+    }
+
+    /** 从备份 ZIP 导入为一份新试卷（题目新建，不覆盖原试卷） */
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> importBackup(byte[] bytes) {
+        Map<String, Object> backup = null;
+        Map<String, byte[]> images = new HashMap<>();
+        try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(bytes))) {
+            ZipEntry e;
+            while ((e = zis.getNextEntry()) != null) {
+                if (e.isDirectory()) continue;
+                String name = e.getName();
+                if ("paper.json".equals(name)) {
+                    backup = json.readValue(zis.readAllBytes(), new TypeReference<Map<String, Object>>() {});
+                } else if (name.startsWith("images/")) {
+                    images.put(name, zis.readAllBytes());
+                }
+            }
+        } catch (Exception e) {
+            throw new BizException("备份文件解析失败: " + e.getMessage());
+        }
+        if (backup == null || !"examscan-paper-backup".equals(str(backup.get("format")))) {
+            throw new BizException("不是有效的试卷备份文件");
+        }
+        Map<String, Object> pm = asMap(backup.get("paper"));
+        List<Map<String, Object>> qs = asMapList(backup.get("questions"));
+        List<Map<String, Object>> its = asMapList(backup.get("items"));
+        if (qs.isEmpty()) throw new BizException("备份中没有题目");
+
+        Paper p = new Paper();
+        String title = str(pm.get("title"));
+        p.setTitle((title == null || title.isBlank() ? "导入试卷" : title) + "（导入）");
+        p.setSubject(str(pm.get("subject")));
+        p.setGrade(str(pm.get("grade")));
+        p.setDuration(intVal(pm.get("duration"), 90));
+        p.setPaperType("MANUAL"); // 备份中的 AUTO 配置指向旧题 ID，导入后按手动卷处理
+        p.setStatus("DRAFT");
+        p.setRemark(str(pm.get("remark")));
+        p.setQuestionCount(0);
+        p.setTotalScore(BigDecimal.ZERO);
+        p.setDeleted(0);
+        paperMapper.insert(p);
+
+        Map<String, String> refs = asStringMap(backup.get("imageRefs"));
+        Path root = Paths.get(storageRoot).toAbsolutePath().normalize();
+        String relDir = "backup/" + UUID.randomUUID();
+        Path dir = root.resolve(relDir).normalize();
+        if (!dir.startsWith(root)) throw new BizException("备份图片目录非法");
+        AtomicInteger imageCount = new AtomicInteger();
+        Map<String, Long> refMap = new HashMap<>();
+
+        for (Map<String, Object> qm : qs) {
+            String stem = str(qm.get("stem"));
+            if (stem == null || stem.isBlank()) continue;
+            Question q = new Question();
+            q.setQNo(str(qm.get("qNo")));
+            q.setQType(str(qm.get("qType")));
+            q.setSectionOrder(intVal(qm.get("sectionOrder"), 0));
+            q.setSectionTitle(str(qm.get("sectionTitle")));
+            q.setCourseNo(str(qm.get("courseNo")));
+            q.setSeq(intVal(qm.get("seq"), 0));
+            q.setStem(stem);
+            q.setOptions(str(qm.get("options")));
+            q.setAnswer(str(qm.get("answer")));
+            q.setAnalysis(str(qm.get("analysis")));
+            q.setDifficulty(intVal(qm.get("difficulty"), 0));
+            q.setScore(dec(qm.get("score")));
+            q.setSubject(str(qm.get("subject")));
+            q.setGrade(str(qm.get("grade")));
+            q.setKnowledge(str(qm.get("knowledge")));
+            String imagePath = restoreImages(str(qm.get("imagePath")), refs, images, dir, relDir, imageCount);
+            q.setImagePath(imagePath);
+            q.setHasImage(imagePath == null || imagePath.isBlank() ? 0 : 1);
+            q.setSource("BACKUP");
+            q.setStatus("NORMAL");
+            q.setDeleted(0);
+            questionMapper.insert(q);
+            String oldRef = str(qm.get("refId"));
+            if (oldRef != null) refMap.put(oldRef, q.getId());
+        }
+
+        int count = 0;
+        for (Map<String, Object> im : its) {
+            Long qid = refMap.get(str(im.get("questionRef")));
+            if (qid == null) continue;
+            PaperItem it = new PaperItem();
+            it.setPaperId(p.getId());
+            it.setQuestionId(qid);
+            it.setSectionNo(intVal(im.get("sectionNo"), 1));
+            it.setSectionName(str(im.get("sectionName")));
+            it.setQType(str(im.get("qType")));
+            it.setSortNo(intVal(im.get("sortNo"), count + 1));
+            it.setScore(dec(im.get("score")));
+            it.setOptionOrder(str(im.get("optionOrder")));
+            itemMapper.insert(it);
+            count++;
+        }
+        BigDecimal total = recalcTotal(p.getId());
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("paperId", p.getId());
+        out.put("paperTitle", p.getTitle());
+        out.put("questionCount", count);
+        out.put("totalScore", total);
+        out.put("importedImages", imageCount.get());
+        return out;
+    }
+
+    /** 把备份中的 imgN 引用还原为服务器文件，返回逗号分隔的 /files/... 路径 */
+    private String restoreImages(String paths, Map<String, String> refs, Map<String, byte[]> images,
+                                 Path dir, String relDir, AtomicInteger counter) {
+        if (paths == null || paths.isBlank()) return null;
+        List<String> out = new ArrayList<>();
+        for (String token : paths.split(",")) {
+            String entry = refs.get(token.trim());
+            if (entry == null) continue;
+            byte[] data = images.get(entry);
+            if (data == null) continue;
+            try {
+                if (!Files.isDirectory(dir)) Files.createDirectories(dir);
+                String name = UUID.randomUUID() + "_" + safeFileName(Paths.get(entry).getFileName().toString());
+                Files.write(dir.resolve(name), data);
+                out.add("/files/" + relDir + "/" + name);
+                counter.incrementAndGet();
+            } catch (Exception e) {
+                log.warn("备份题图写入失败 {}: {}", entry, e.getMessage());
+            }
+        }
+        return out.isEmpty() ? null : String.join(",", out);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> asMap(Object v) {
+        return v instanceof Map ? (Map<String, Object>) v : Map.of();
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> asMapList(Object v) {
+        if (!(v instanceof List<?> list)) return List.of();
+        return list.stream().filter(x -> x instanceof Map).map(x -> (Map<String, Object>) x)
+                .collect(Collectors.toList());
+    }
+
+    private Map<String, String> asStringMap(Object v) {
+        Map<String, String> out = new LinkedHashMap<>();
+        asMap(v).forEach((k, val) -> out.put(k, str(val)));
+        return out;
+    }
+
+    private String str(Object v) {
+        return v == null ? null : String.valueOf(v);
+    }
+
+    private Integer intVal(Object v, int def) {
+        if (v == null || String.valueOf(v).isBlank()) return def;
+        try {
+            return Integer.valueOf(String.valueOf(v));
+        } catch (NumberFormatException e) {
+            return def;
+        }
+    }
+
+    private BigDecimal dec(Object v) {
+        if (v == null || String.valueOf(v).isBlank()) return null;
+        try {
+            return new BigDecimal(String.valueOf(v));
+        } catch (NumberFormatException e) {
+            return null;
+        }
     }
 
     public void deletePaper(Long paperId) {

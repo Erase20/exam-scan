@@ -20,6 +20,7 @@
         </template>
       </el-dropdown>
       <el-button @click="exportNumbering">导出题号对照表</el-button>
+      <el-button type="info" plain @click="exportBackup">导出备份</el-button>
       <el-button type="info" plain @click="shuffleItems" :loading="shuffling">随机排序</el-button>
       <el-button type="success" @click="genSheet" :loading="genLoading">生成答题卡</el-button>
       <el-button type="primary" plain @click="openAddPicker">＋ 从题库添加题目</el-button>
@@ -609,6 +610,25 @@ async function exportPaper(mode = 'none') {
   a.href = URL.createObjectURL(blob)
   a.download = paper.value.title + tag + '.docx'
   a.click()
+}
+
+async function exportBackup() {
+  const resp = await fetch(`/api/paper/${paper.value.id}/export/backup`)
+  if (!resp.ok) {
+    const e = await resp.json().catch(() => ({}))
+    ElMessage.error(e?.message || '导出备份失败')
+    return
+  }
+  const blob = await resp.blob()
+  const cd = resp.headers.get('Content-Disposition') || ''
+  let name = paper.value.title + '_备份.zip'
+  const m = cd.match(/filename\*=UTF-8''(.+)/)
+  if (m) name = decodeURIComponent(m[1])
+  const a = document.createElement('a')
+  a.href = URL.createObjectURL(blob)
+  a.download = name
+  a.click()
+  ElMessage.success('备份已导出')
 }
 
 onMounted(load)

@@ -1,5 +1,6 @@
 package com.examscan.modules.paper.controller;
 
+import com.examscan.common.BizException;
 import com.examscan.common.R;
 import com.examscan.modules.paper.dto.AddQuestionsRequest;
 import com.examscan.modules.paper.dto.CustomPaperRequest;
@@ -13,6 +14,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.math.BigDecimal;
 import java.net.URLEncoder;
@@ -156,6 +158,38 @@ public class PaperController {
     @PostMapping("/{id}/shuffle")
     public R<Map<String, Object>> shuffle(@PathVariable Long id) {
         return R.ok(paperService.shuffleItems(id));
+    }
+
+    /** 导出试卷备份（ZIP：试卷结构 + 题目全文 + 题图），可重新导入生成新试卷 */
+    @GetMapping("/{id}/export/backup")
+    public ResponseEntity<?> exportBackup(@PathVariable Long id) {
+        try {
+            Map<String, Object> d = paperService.detail(id);
+            Paper paper = (Paper) d.get("paper");
+            byte[] bytes = paperService.exportBackup(id);
+            String fn = URLEncoder.encode(paper.getTitle() + "_备份.zip",
+                    StandardCharsets.UTF_8).replace("+", "%20");
+            return ResponseEntity.ok()
+                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename*=UTF-8''" + fn)
+                    .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                    .body(bytes);
+        } catch (Exception e) {
+            return ResponseEntity.status(500).contentType(MediaType.APPLICATION_JSON)
+                    .body(R.fail("导出备份失败: " + e.getMessage()));
+        }
+    }
+
+    /** 导入试卷备份，生成一份新试卷（不覆盖原试卷） */
+    @PostMapping("/import")
+    public R<Map<String, Object>> importBackup(@RequestParam("file") MultipartFile file) {
+        if (file == null || file.isEmpty()) throw new BizException("请选择备份文件");
+        try {
+            return R.ok(paperService.importBackup(file.getBytes()));
+        } catch (BizException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BizException("导入备份失败: " + e.getMessage());
+        }
     }
 
     /** 导出题号对照表（Excel）：卷内大题/题号 ↔ 题库 ID 映射，供打印后导入/扫描时对照 */
