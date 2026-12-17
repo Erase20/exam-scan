@@ -57,10 +57,11 @@
               <el-switch v-model="autoNext" active-text="自动下一题" inactive-text="手动翻页" />
               <span>停留</span>
               <el-input-number v-model="autoNextSec" size="small" :min="1" :max="60" :step="1"
-                               controls-position="right" style="width:88px" :disabled="!autoNext" />
+                               controls-position="right" style="width:88px"
+                               :disabled="!autoNext || autoRecommend" />
               <span>秒</span>
-              <el-button size="small" :disabled="!curQ" title="按题型、题干字数和图片推荐停留时间"
-                         @click="applyRecommendedAutoNext">推荐</el-button>
+              <el-switch v-model="autoRecommend" size="small" active-text="智能推荐"
+                         inactive-text="固定时间" title="按题型、题干字数和图片逐题重算停留时间" />
               <span class="progress-chip">{{ singleIdx + 1 }} / {{ previewList.length }}</span>
               <el-button size="small" type="warning" plain @click="toggleFull">{{ isFull ? '退出全屏' : '⛶ 全屏显示' }}</el-button>
             </div>
@@ -189,6 +190,7 @@ const savedNum = (key, fallback) => {
   return Number.isFinite(n) ? n : fallback
 }
 const autoNext = ref(localStorage.getItem('examAutoNext') === '1')
+const autoRecommend = ref(localStorage.getItem('examAutoRecommend') === '1')
 const autoNextSec = ref(Math.max(1, savedNum('examAutoNextSec', 15)))
 const answerDelay = ref(localStorage.getItem('examAnswerDelay') === '1')
 const answerDelaySec = ref(Math.max(0, savedNum('examAnswerDelaySec', 3)))
@@ -290,6 +292,15 @@ watch([preview, singleMode, autoNext, autoNextSec, singleIdx], resetAutoNext, { 
 watch([preview, showAnswer, answerDelay, answerDelaySec, singleIdx], resetAnswerReveal, { immediate: true })
 watch(autoNext, v => localStorage.setItem('examAutoNext', v ? '1' : '0'))
 watch(autoNextSec, v => localStorage.setItem('examAutoNextSec', String(v)))
+watch(autoRecommend, v => {
+  localStorage.setItem('examAutoRecommend', v ? '1' : '0')
+  if (v) applyRecommendedAutoNext()
+  else autoNextSec.value = 15
+}, { immediate: true })
+// 智能推荐开启时，切题或答案时长变化都会重新计算当前题停留时间
+watch([autoRecommend, singleIdx, previewList, answerDelay, answerDelaySec], () => {
+  if (autoRecommend.value) applyRecommendedAutoNext()
+}, { immediate: true })
 watch(answerDelay, v => localStorage.setItem('examAnswerDelay', v ? '1' : '0'))
 watch(answerDelaySec, v => localStorage.setItem('examAnswerDelaySec', String(v)))
 
