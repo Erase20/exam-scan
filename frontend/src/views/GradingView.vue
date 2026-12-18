@@ -222,13 +222,14 @@
                    style="width:200px" size="small">
           <el-option v-for="p in papers" :key="p.id" :label="p.title" :value="p.title" />
         </el-select>
+        <el-button size="small" @click="resetRecFilter">清空筛选</el-button>
         <el-button size="small" @click="collapseAllGroups">折叠全部试卷</el-button>
         <el-button size="small" @click="expandAllGroups">展开全部试卷</el-button>
         <span style="font-size:12px;color:#909399">
           显示 {{ filteredRecords.length }} / {{ records.length }} 条；已按试卷名称分组，导出与批量删除仍只作用于筛选后的记录
         </span>
       </div>
-      <el-table ref="recTableRef" :data="groupedRecords" :row-key="recordRowKey" size="small"
+      <el-table :key="recordTableKey" ref="recTableRef" :data="groupedRecords" :row-key="recordRowKey" size="small"
                 style="margin-top:8px" :span-method="recordSpanMethod" :row-class-name="recordRowClass"
                 @selection-change="s => recSel = s">
         <el-table-column type="selection" width="40" reserve-selection :selectable="r => !r.__group" />
@@ -383,6 +384,12 @@ const dirtyInfoIds = new Set()
 // ---------- 阅卷记录筛选（考号/姓名/班级/试卷名称） ----------
 const recFilter = reactive({ no: '', name: '', className: '', paperTitle: '' })
 const paperTitleOf = pid => papers.value.find(p => String(p.id) === String(pid))?.title || `试卷 ${pid}`
+function resetRecFilter() {
+  recFilter.no = ''
+  recFilter.name = ''
+  recFilter.className = ''
+  recFilter.paperTitle = ''
+}
 // 默认按考号升序：纯数字考号按数值排（2 排在 10 前），非数字按文本排，空号排最后
 const recSort = ref(localStorage.getItem('examRecSort') || 'noAsc')
 const saveRecSort = () => localStorage.setItem('examRecSort', recSort.value)
@@ -431,6 +438,12 @@ const recClassOptions = computed(() => {
 
 // ---------- 阅卷记录按试卷名称分组 ----------
 const collapsedGroups = ref(new Set())
+const recordTableKey = ref(0)
+// 筛选条件变化时强制重建表格，避免分组行合并后残留空白
+watch(recFilter, () => {
+  recordTableKey.value++
+  nextTick(() => recTableRef.value?.doLayout())
+}, { deep: true })
 const groupedRecords = computed(() => {
   const groups = new Map()
   for (const r of filteredRecords.value) {
@@ -456,6 +469,7 @@ const groupedRecords = computed(() => {
   }
   return out
 })
+watch(groupedRecords, () => nextTick(() => recTableRef.value?.doLayout()))
 function isGroupCollapsed(key) { return collapsedGroups.value.has(key) }
 function toggleGroup(key) {
   const s = new Set(collapsedGroups.value)
