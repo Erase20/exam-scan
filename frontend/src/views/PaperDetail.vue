@@ -276,9 +276,9 @@ function locateWrong(item) {
   const idx = previewList.value.findIndex(q =>
     (item.paperItemId && String(q.key) === String(item.paperItemId)) ||
     (item.questionId && String(q.questionId) === String(item.questionId)))
-  if (idx < 0) return false
+  if (idx < 0) return -1
   singleIdx.value = idx
-  return true
+  return idx
 }
 function stepSingle(d) {
   if (wrongNav.value.length) {
