@@ -101,6 +101,13 @@ public class GradingController {
         return R.ok(service.adjust(id, manualScores));
     }
 
+    /** 调整单条记录的识别答案并重新判分（只更新提交的题目） */
+    @PostMapping("/{id}/recheck")
+    public R<GradeSheet> recheck(@PathVariable Long id,
+                                 @RequestBody List<Map<String, Object>> items) {
+        return R.ok(service.recheck(id, items));
+    }
+
     /** 补录/修改学号、班级与姓名（三者允许人工更正；三者一致则在阅卷统计中合并为一条成绩） */
     @PostMapping("/{id}/info")
     public R<GradeSheet> info(@PathVariable Long id, @RequestBody Map<String, String> body) {

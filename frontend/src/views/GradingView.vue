@@ -321,9 +321,10 @@
             <span v-else style="color:#c0c4cc;font-size:12px">无</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="160" fixed="right">
+        <el-table-column label="操作" width="250" fixed="right">
           <template #default="{ row }">
             <el-button size="small" text type="primary" @click="viewRecord(row.id)">查看 / 改分</el-button>
+            <el-button size="small" text type="warning" @click="openRecheck(row)">调整重新识别</el-button>
             <el-button size="small" text type="danger" @click="delRecord(row)">删除</el-button>
           </template>
         </el-table-column>
@@ -349,6 +350,54 @@
             <span style="color:#909399;font-size:12px">共 {{ markMarks.length }} 处标记；改分保存后重新点开即为最新状态</span>
           </div>
         </template>
+      </div>
+    </el-dialog>
+
+    <!-- 调整重新识别：修改识别答案后按标准答案重判客观题 -->
+    <el-dialog v-model="recheckDlg" width="88%" top="3vh" :close-on-click-modal="false"
+               :title="`调整重新识别：${recheckTitle}`">
+      <div v-loading="recheckLoading">
+        <el-alert type="info" :closable="false" show-icon
+                  title="修改各题识别答案后点击保存并重新判分；客观题按标准答案自动判分，主观题只更新识别文本，不改已有得分。" />
+        <div style="display:flex;align-items:center;gap:10px;margin:10px 0;flex-wrap:wrap">
+          <span style="font-size:12px;color:#909399">共 {{ recheckRows.length }} 题，已修改 {{ recheckChangedCount }} 题</span>
+          <el-button size="small" @click="recheckDlg = false">取消</el-button>
+          <el-button size="small" type="primary" :loading="recheckSaving"
+                     :disabled="!recheckRows.length || !recheckChangedCount" @click="saveRecheck">
+            保存并重新判分
+          </el-button>
+        </div>
+        <el-table :data="recheckRows" size="small" max-height="58vh">
+          <el-table-column prop="qNo" label="题号" width="60" />
+          <el-table-column prop="qType" label="题型" width="90">
+            <template #default="{ row }">{{ typeLabel(row.qType) }}</template>
+          </el-table-column>
+          <el-table-column prop="standardAnswer" label="标准答案" min-width="100" show-overflow-tooltip />
+          <el-table-column label="识别答案（可修改）" min-width="220">
+            <template #default="{ row }">
+              <el-input v-model="row.editAnswer" size="small" clearable placeholder="学生作答 / OCR 文本" />
+              <div v-if="row.ocrAnswer" style="font-size:12px;color:#909399;margin-top:2px">
+                OCR：{{ row.ocrAnswer }}
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column label="得分" width="100">
+            <template #default="{ row }">{{ row.gotScore ?? 0 }} / {{ row.score ?? 0 }}</template>
+          </el-table-column>
+          <el-table-column label="作答区截图" width="110">
+            <template #default="{ row }">
+              <el-image v-if="row.cellCrop" :src="row.cellCrop" fit="contain"
+                        style="width:76px;height:48px;background:#fafafa;border:1px solid #ebeef5;border-radius:3px"
+                        :preview-src-list="[row.cellCrop]" preview-teleported />
+              <span v-else style="font-size:12px;color:#c0c4cc">无</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="110">
+            <template #default="{ row }">
+              <el-button size="small" :loading="row._ocrLoading" @click="reocrRow(row)">重新OCR</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
       </div>
     </el-dialog>
   </div>
@@ -683,6 +732,72 @@ watch(result, () => {
   ocrSeq++
   clearTimeout(hintTimer)
 })
+
+// ---------- 调整重新识别 ----------
+const recheckDlg = ref(false); const recheckLoading = ref(false); const recheckSaving = ref(false)
+const recheckGradeId = ref(null); const recheckTitle = ref(''); const recheckRows = ref([])
+const recheckChangedCount = computed(() => recheckRows.value.filter(r =>
+  String(r.editAnswer || '').trim() !== String(r._origAnswer || '').trim()).length)
+
+async function openRecheck(row) {
+  recheckGradeId.value = row.id
+  recheckTitle.value = `${row.studentName || row.studentNo || '未填写姓名'}（记录 #${row.id}）`
+  recheckRows.value = []
+  recheckDlg.value = true
+  recheckLoading.value = true
+  try {
+    const d = await http.get(`/grading/${row.id}`)
+    recheckRows.value = (d.details || []).map(x => {
+      const original = x.studentAnswer ?? ''
+      return { ...x, _origAnswer: original, editAnswer: original || x.ocrAnswer || '', _ocrLoading: false }
+    })
+  } catch (e) {
+    recheckDlg.value = false
+  } finally {
+    recheckLoading.value = false
+  }
+}
+
+async function reocrRow(row) {
+  if (!recheckGradeId.value || !row.paperItemId) return
+  row._ocrLoading = true
+  try {
+    const r = await http.get(`/grading/${recheckGradeId.value}/cell/${row.paperItemId}/ocr`)
+    const text = String(r?.text || '').trim()
+    if (!text) {
+      ElMessage.warning('未识别到文字，请对照右侧截图手动填写')
+      return
+    }
+    row.editAnswer = text
+    row.ocrAnswer = text
+  } finally {
+    row._ocrLoading = false
+  }
+}
+
+async function saveRecheck() {
+  const changed = recheckRows.value.filter(r =>
+    String(r.editAnswer || '').trim() !== String(r._origAnswer || '').trim())
+  if (!changed.length) {
+    ElMessage.info('没有修改识别答案')
+    return
+  }
+  recheckSaving.value = true
+  try {
+    const id = recheckGradeId.value
+    await http.post(`/grading/${id}/recheck`, changed.map(r => ({
+      paperItemId: r.paperItemId,
+      studentAnswer: r.editAnswer || '',
+      ocrAnswer: r.ocrAnswer || r.editAnswer || '',
+    })))
+    ElMessage.success('识别答案已更新并重新判分')
+    recheckDlg.value = false
+    await loadRecords()
+    if (result.value?.gradeId === id) await viewRecord(id)
+  } finally {
+    recheckSaving.value = false
+  }
+}
 
 /** 打开一条已保存的阅卷记录：结果已入库，可在此修改任意题得分 */
 async function viewRecord(id) {

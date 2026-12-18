@@ -810,6 +810,71 @@ public class GradingService {
         }
     }
 
+    /** 调整识别答案并重新判分：只更新提交的题目，其他题与确认状态保持不变 */
+    @Transactional(rollbackFor = Exception.class)
+    public GradeSheet recheck(Long gradeId, List<Map<String, Object>> items) {
+        GradeSheet gs = gradeSheetMapper.selectById(gradeId);
+        if (gs == null) throw new BizException("阅卷记录不存在");
+        if (items == null || items.isEmpty()) throw new BizException("请选择需要重新识别的题目");
+        try {
+            List<Map<String, Object>> details = json.readValue(
+                    gs.getDetailJson() == null ? "[]" : gs.getDetailJson(), List.class);
+            Map<Long, Map<String, Object>> byId = new HashMap<>();
+            for (Map<String, Object> d : details) {
+                if (d.get("paperItemId") != null) {
+                    byId.put(((Number) d.get("paperItemId")).longValue(), d);
+                }
+            }
+            int changed = 0;
+            for (Map<String, Object> m : items) {
+                if (m.get("paperItemId") == null || !m.containsKey("studentAnswer")) continue;
+                long pid = ((Number) m.get("paperItemId")).longValue();
+                Map<String, Object> d = byId.get(pid);
+                if (d == null) continue;
+                String raw = m.get("studentAnswer") == null ? "" : String.valueOf(m.get("studentAnswer")).trim();
+                if (m.get("ocrAnswer") != null) {
+                    d.put("ocrAnswer", String.valueOf(m.get("ocrAnswer")).trim());
+                }
+                String qType = String.valueOf(d.get("qType"));
+                if ("CHOICE".equals(qType) || "JUDGE".equals(qType)) {
+                    String std = normalizeAnswer(d.get("standardAnswer") == null ? "" : String.valueOf(d.get("standardAnswer")));
+                    String ans = normalizeAnswer(raw);
+                    d.put("studentAnswer", ans);
+                    BigDecimal full = toBigDecimal(d.get("score"));
+                    boolean blank = ans.isEmpty();
+                    boolean ok = !blank && (std.equals(ans) || std.contains(ans));
+                    d.put("verdict", blank ? "BLANK" : (ok ? "CORRECT" : "WRONG"));
+                    d.put("gotScore", blank ? BigDecimal.ZERO : (ok ? full : BigDecimal.ZERO));
+                } else {
+                    d.put("studentAnswer", raw);
+                    if (d.get("verdict") == null) d.put("verdict", "MANUAL");
+                }
+                changed++;
+            }
+            if (changed == 0) throw new BizException("没有可保存的题目");
+            BigDecimal objSum = BigDecimal.ZERO;
+            BigDecimal subjSum = BigDecimal.ZERO;
+            for (Map<String, Object> d : details) {
+                BigDecimal s = toBigDecimal(d.get("gotScore"));
+                if (isSubjective(String.valueOf(d.get("qType")))) {
+                    subjSum = subjSum.add(s);
+                } else {
+                    objSum = objSum.add(s);
+                }
+            }
+            gs.setObjectiveScore(objSum.setScale(1, RoundingMode.HALF_UP));
+            gs.setSubjectiveScore(subjSum.setScale(1, RoundingMode.HALF_UP));
+            gs.setTotalScore(objSum.add(subjSum).setScale(1, RoundingMode.HALF_UP));
+            gs.setDetailJson(json.writeValueAsString(details));
+            gradeSheetMapper.updateById(gs);
+            return gs;
+        } catch (BizException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BizException("重新识别保存失败: " + e.getMessage());
+        }
+    }
+
     /** 主观题题型（给分计入主观题得分；其余为客观题自动判分） */
     private static final Set<String> SUBJECTIVE_TYPES = Set.of("FILL", "CALC", "ANSWER", "EXPERIMENT", "DRAW", "OTHER");
 
