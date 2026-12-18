@@ -737,7 +737,18 @@ public class GradingService {
             out.put("cells", marks.get("cells"));
         }
         try {
-            out.put("details", json.readValue(gs.getDetailJson() == null ? "[]" : gs.getDetailJson(), List.class));
+            List<Map<String, Object>> details = json.readValue(
+                    gs.getDetailJson() == null ? "[]" : gs.getDetailJson(), List.class);
+            // 切图随详情一起返回 data URL：回车跳题时提示条无需再发图片请求，避免偶发空白
+            for (Map<String, Object> d : details) {
+                if (d.get("paperItemId") instanceof Number n) {
+                    byte[] crop = loadCellCrop(gs.getId(), n.longValue());
+                    if (crop != null) {
+                        d.put("cellData", "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(crop));
+                    }
+                }
+            }
+            out.put("details", details);
         } catch (Exception e) {
             out.put("details", List.of());
         }

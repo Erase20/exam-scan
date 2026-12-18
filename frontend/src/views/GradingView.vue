@@ -674,6 +674,12 @@ function loadHintCrop(d) {
   const seq = ++hintCropSeq
   hintCropUrl.value = ''
   hintCropFailed.value = false
+  // 详情接口已随题目带回切图 data URL，优先使用，避免跳题时再次请求图片造成空白
+  if (d?.cellData) {
+    hintCropUrl.value = d.cellData
+    hintCropLoading.value = false
+    return
+  }
   const url = d?.cellCrop || (result.value?.gradeId && d?.paperItemId
     ? `/api/grading/${result.value.gradeId}/cell/${d.paperItemId}` : '')
   hintCropLoading.value = !!url
