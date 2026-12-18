@@ -63,7 +63,7 @@
               <span>秒</span>
               <el-switch v-model="autoRecommend" size="small" active-text="智能推荐"
                          inactive-text="固定时间" title="按题型、题干字数和图片逐题重算停留时间" />
-              <span class="progress-chip">{{ singleIdx + 1 }} / {{ previewList.length }}</span>
+              <span class="progress-chip" :title="wrongNav.length ? '该学生全部错题' : '整卷题目'">{{ progressText }}</span>
               <el-button size="small" type="warning" plain @click="toggleFull">{{ isFull ? '退出全屏' : '⛶ 全屏显示' }}</el-button>
             </div>
           </div>
@@ -78,8 +78,8 @@
           <p v-if="curQ.ansHtml && answerVisible" class="p-extra" v-html="curQ.ansHtml"></p>
           <div v-else-if="showAnswer && answerVisible" class="p-extra p-extra-empty">本题无答案信息</div>
           <div class="single-nav no-print">
-            <el-button :disabled="singleIdx === 0" @click="singleIdx--">← 上一题</el-button>
-            <el-button :disabled="singleIdx >= previewList.length - 1" @click="singleIdx++">下一题 →</el-button>
+            <el-button :disabled="!canPrev" @click="stepSingle(-1)">← 上一题</el-button>
+            <el-button :disabled="!canNext" @click="stepSingle(1)">下一题 →</el-button>
           </div>
         </div>
       </div>
@@ -170,13 +170,14 @@
 
 <script setup>
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import http, { Q_TYPE_LABELS } from '../api'
 import QuestionEditDialog from '../components/QuestionEditDialog.vue'
 import QuestionPickerDialog from '../components/QuestionPickerDialog.vue'
 
 const route = useRoute()
+const router = useRouter()
 const paper = ref(null); const items = ref([]); const genLoading = ref(false); const shuffling = ref(false)
 const editVisible = ref(false); const editQuestion = ref(null)
 const pickerVisible = ref(false); const pickerTarget = ref(null)  // null=添加题目，row=替换该题
@@ -259,16 +260,64 @@ const previewList = computed(() => previewSections.value.flatMap((sec, si) =>
   sec.questions.map((q, qi) => ({ ...q, secName: sec.name, secIdx: si, no: qi + 1 }))))
 const curQ = computed(() => previewList.value[singleIdx.value] || null)
 
+// 从考生管理错题号进入时，按「该学生全部错题」作为一组导航
+const wrongNav = ref([])
+const wrongNavIdx = ref(0)
+const wrongNavKey = ref('')
+const canPrev = computed(() => wrongNav.value.length
+  ? wrongNavIdx.value > 0 : singleIdx.value > 0)
+const canNext = computed(() => wrongNav.value.length
+  ? wrongNavIdx.value < wrongNav.value.length - 1 : singleIdx.value < previewList.value.length - 1)
+const progressText = computed(() => wrongNav.value.length
+  ? `错题 ${wrongNavIdx.value + 1} / ${wrongNav.value.length}`
+  : `${singleIdx.value + 1} / ${previewList.value.length}`)
+function locateWrong(item) {
+  if (!item) return false
+  const idx = previewList.value.findIndex(q =>
+    (item.paperItemId && String(q.key) === String(item.paperItemId)) ||
+    (item.questionId && String(q.questionId) === String(item.questionId)))
+  if (idx < 0) return false
+  singleIdx.value = idx
+  return true
+}
+function stepSingle(d) {
+  if (wrongNav.value.length) {
+    const n = wrongNavIdx.value + d
+    if (n < 0 || n >= wrongNav.value.length) return
+    const cur = wrongNav.value[wrongNavIdx.value]
+    const next = wrongNav.value[n]
+    if (String(next.paperId) === String(cur.paperId)) {
+      wrongNavIdx.value = n
+      locateWrong(next)
+      router.replace({ path: route.path, query: { ...route.query, wrongIdx: String(n) } })
+    } else {
+      router.push({
+        path: `/papers/${next.paperId}`,
+        query: {
+          preview: 'single',
+          wrongNavKey: wrongNavKey.value,
+          wrongIdx: String(n),
+          paperItemId: next.paperItemId || '',
+          questionId: next.questionId || '',
+        },
+      })
+    }
+    return
+  }
+  const n = singleIdx.value + d
+  if (n >= 0 && n < previewList.value.length) singleIdx.value = n
+}
+
 /** 单题自动翻页：末题停止；任何手动翻页都会重新计时 */
 function resetAutoNext() {
   clearTimeout(nextTimer)
   nextTimer = null
   if (!preview.value || !singleMode.value || !autoNext.value) return
-  if (singleIdx.value >= previewList.value.length - 1) return
+  if (!canNext.value) return
   const sec = Math.max(1, Number(autoNextSec.value) || 15)
   nextTimer = setTimeout(() => {
     nextTimer = null
-    if (singleIdx.value < previewList.value.length - 1) singleIdx.value++
+    if (canNext.value) stepSingle(1)
   }, sec * 1000)
 }
 
@@ -289,7 +338,7 @@ function resetAnswerReveal() {
   }, sec * 1000)
 }
 
-watch([preview, singleMode, autoNext, autoNextSec, singleIdx], resetAutoNext, { immediate: true })
+watch([preview, singleMode, autoNext, autoNextSec, singleIdx, wrongNavIdx, wrongNav], resetAutoNext, { immediate: true })
 watch([preview, showAnswer, answerDelay, answerDelaySec, singleIdx], resetAnswerReveal, { immediate: true })
 watch(autoNext, v => localStorage.setItem('examAutoNext', v ? '1' : '0'))
 watch(autoNextSec, v => localStorage.setItem('examAutoNextSec', String(v)))
@@ -363,8 +412,8 @@ function previewOne(row) {
 
 function onPreviewKey(e) {
   if (!preview.value || !singleMode.value) return
-  if (e.key === 'ArrowLeft' && singleIdx.value > 0) singleIdx.value--
-  if (e.key === 'ArrowRight' && singleIdx.value < previewList.value.length - 1) singleIdx.value++
+  if (e.key === 'ArrowLeft' && canPrev.value) stepSingle(-1)
+  if (e.key === 'ArrowRight' && canNext.value) stepSingle(1)
 }
 onMounted(() => {
   window.addEventListener('keydown', onPreviewKey)
@@ -419,22 +468,47 @@ const remapAns = (row, ans) => {
 const dispAns = row => row.question?.qType === 'CHOICE' ? remapAns(row, row.question.answer) : row.question?.answer
 
 async function load() {
+  // 从考生管理错题号跳转时，读取该学生的全部错题作为导航组
+  const key = route.query.wrongNavKey
+  if (key) {
+    if (key !== wrongNavKey.value) {
+      wrongNavKey.value = key
+      try {
+        const arr = JSON.parse(sessionStorage.getItem(key) || '[]')
+        wrongNav.value = Array.isArray(arr) ? arr : []
+      } catch (e) {
+        wrongNav.value = []
+      }
+    }
+    const wi = Number(route.query.wrongIdx)
+    if (Number.isFinite(wi) && wi >= 0 && wi < wrongNav.value.length) wrongNavIdx.value = wi
+  } else {
+    wrongNavKey.value = ''
+    wrongNav.value = []
+    wrongNavIdx.value = 0
+  }
   const d = await http.get(`/paper/${route.params.id}`)
   paper.value = d.paper
   items.value = d.items
   // 从考生管理错题号跳转：直接进入单题预览并定位到该题
   if (route.query.preview === 'single') {
-    const itemId = route.query.paperItemId
-    const qid = route.query.questionId
-    const idx = previewList.value.findIndex(q =>
-      (itemId && String(q.key) === String(itemId)) ||
-      (qid && String(q.questionId) === String(qid)))
+    let idx = -1
+    if (wrongNav.value.length) {
+      idx = locateWrong(wrongNav.value[wrongNavIdx.value])
+    } else {
+      const itemId = route.query.paperItemId
+      const qid = route.query.questionId
+      idx = previewList.value.findIndex(q =>
+        (itemId && String(q.key) === String(itemId)) ||
+        (qid && String(q.questionId) === String(qid)))
+    }
     if (idx >= 0) singleIdx.value = idx
     showAnswer.value = false
     singleMode.value = true
     preview.value = true
   }
 }
+watch(() => route.params.id, () => { load() })
 
 // ---------------- 试题多选：组成新卷 / 删除所选 ----------------
 const qSel = ref({})

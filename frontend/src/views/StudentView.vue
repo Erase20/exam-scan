@@ -55,7 +55,7 @@
                 <template v-if="e.wrongQnos?.length">
                   <el-link v-for="q in e.wrongQnos" :key="`${q.gradeId}-${q.qno}-${q.questionId}`"
                            type="danger" :underline="false" class="wrong-q"
-                           @click="openWrongPreview(q)">第{{ q.qno }}题</el-link>
+                           @click="openWrongPreview(row, q)">第{{ q.qno }}题</el-link>
                 </template>
                 <span v-else style="color:#67C23A">全对</span>
               </div>
@@ -208,15 +208,30 @@ async function cleanMissingPapers() {
 
 /** 点击错题号：打开题目预览，并把该考生所有错题组成可前后切换的列表 */
 /** 错题号跳转到对应试卷的单题预览页，并定位到该题 */
-function openWrongPreview(q) {
+function openWrongPreview(row, q) {
   if (!q?.paperId) {
     ElMessage.warning('该错题没有关联试卷，无法打开单题预览')
     return
   }
+  // 将该考生全部错题作为一组导航：跨试卷也能前后切换
+  const list = (row.exams || []).flatMap(e =>
+    (e.wrongQnos || []).map(x => ({
+      paperId: x.paperId,
+      paperTitle: e.paperTitle,
+      paperItemId: x.paperItemId,
+      questionId: x.questionId,
+      qno: x.qno,
+    })))
+  const idx = list.findIndex(x => x.paperId === q.paperId
+    && String(x.paperItemId) === String(q.paperItemId))
+  const navKey = 'examscanWrongNav_' + Date.now()
+  sessionStorage.setItem(navKey, JSON.stringify(list))
   router.push({
     path: `/papers/${q.paperId}`,
     query: {
       preview: 'single',
+      wrongNavKey: navKey,
+      wrongIdx: String(Math.max(0, idx)),
       paperItemId: q.paperItemId || '',
       questionId: q.questionId || '',
     },
