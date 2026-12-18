@@ -125,8 +125,11 @@
           <span>{{ verdictLabel(nextHint.verdict) }} · 满分 {{ nextHint.score }}</span>
         </div>
         <div class="hint-body">
-          <el-image v-if="nextHint.cellCrop" :src="nextHint.cellCrop" class="hint-img" fit="contain"
-                    :preview-src-list="[nextHint.cellCrop]" preview-teleported />
+          <el-image v-if="hintCropUrl" :key="hintCropUrl" :src="hintCropUrl" class="hint-img" fit="contain"
+                    loading="eager" :preview-src-list="[hintCropUrl]" preview-teleported />
+          <div v-else class="hint-img hint-img-hint">
+            {{ hintCropLoading ? '切分快照加载中…' : hintCropFailed ? '快照加载失败，可到明细行点击查看' : '暂无切分快照' }}
+          </div>
           <div class="hint-ocr">
             <div class="hint-ocr-title">OCR 识别的学生答案</div>
             <div class="hint-ocr-text">{{ cellOcr || (ocrLoading ? '识别中…' : result.mode === 'fast' ? '快速截图模式该题答案未做 OCR，请看截图人工判分' : '未识别出，请看完整截图') }}</div>
@@ -657,6 +660,39 @@ const ocrLoading = ref(false)
 let hintTimer = null
 let hintAt = -1
 let ocrSeq = 0
+const hintCropUrl = ref('')       // 下一题切分快照（预加载完成后再显示，避免空白）
+const hintCropLoading = ref(false)
+const hintCropFailed = ref(false)
+let hintCropSeq = 0
+function clearHintCrop() {
+  hintCropSeq++
+  hintCropUrl.value = ''
+  hintCropLoading.value = false
+  hintCropFailed.value = false
+}
+function loadHintCrop(d) {
+  const seq = ++hintCropSeq
+  hintCropUrl.value = ''
+  hintCropFailed.value = false
+  const url = d?.cellCrop || (result.value?.gradeId && d?.paperItemId
+    ? `/api/grading/${result.value.gradeId}/cell/${d.paperItemId}` : '')
+  hintCropLoading.value = !!url
+  if (!url) return
+  const img = new Image()
+  img.onload = () => {
+    if (seq === hintCropSeq) {
+      hintCropUrl.value = url
+      hintCropLoading.value = false
+    }
+  }
+  img.onerror = () => {
+    if (seq === hintCropSeq) {
+      hintCropLoading.value = false
+      hintCropFailed.value = true
+    }
+  }
+  img.src = url
+}
 /** 异步识别下一题作答区；用序号丢弃过期结果，避免快速回车时串题 */
 async function loadCellOcr(d) {
   const seq = ++ocrSeq
@@ -710,6 +746,7 @@ function onScoreEnter(i) {
   if (!next) {
     // 最后一题回车：焦点跳到「保存分数修改」按钮，再按回车即保存并自动跳下一份
     nextHint.value = null
+    clearHintCrop()
     ElMessage.info('已是最后一题：回车保存分数并自动跳到下一份待改答卷')
     nextTick(() => {
       saveBtnRef.value?.$el?.focus?.()
@@ -718,6 +755,7 @@ function onScoreEnter(i) {
   }
   hintAt = i + 1
   nextHint.value = next
+  loadHintCrop(next)
   placeHint(hintAt)
   loadCellOcr(next)
   clearTimeout(hintTimer)
@@ -732,6 +770,7 @@ function onScoreEnter(i) {
 }
 watch(result, () => {
   nextHint.value = null
+  clearHintCrop()
   cellOcr.value = ''
   ocrLoading.value = false
   ocrSeq++
@@ -1211,6 +1250,10 @@ onBeforeUnmount(() => {
 .hint-img {
   width: 360px; max-width: 60vw; max-height: 260px; min-height: 80px;
   border: 1px solid #d9ecff; border-radius: 4px; background: #fff; cursor: zoom-in;
+}
+.hint-img-hint {
+  display: flex; align-items: center; justify-content: center;
+  color: #909399; font-size: 12px; cursor: default;
 }
 .hint-ocr { width: 210px; max-height: 260px; overflow: auto; background: #fff; border-radius: 4px; padding: 6px 8px; }
 
