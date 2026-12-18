@@ -422,6 +422,18 @@ async function load() {
   const d = await http.get(`/paper/${route.params.id}`)
   paper.value = d.paper
   items.value = d.items
+  // 从考生管理错题号跳转：直接进入单题预览并定位到该题
+  if (route.query.preview === 'single') {
+    const itemId = route.query.paperItemId
+    const qid = route.query.questionId
+    const idx = previewList.value.findIndex(q =>
+      (itemId && String(q.key) === String(itemId)) ||
+      (qid && String(q.questionId) === String(qid)))
+    if (idx >= 0) singleIdx.value = idx
+    showAnswer.value = false
+    singleMode.value = true
+    preview.value = true
+  }
 }
 
 // ---------------- 试题多选：组成新卷 / 删除所选 ----------------

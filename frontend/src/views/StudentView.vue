@@ -55,7 +55,7 @@
                 <template v-if="e.wrongQnos?.length">
                   <el-link v-for="q in e.wrongQnos" :key="`${q.gradeId}-${q.qno}-${q.questionId}`"
                            type="danger" :underline="false" class="wrong-q"
-                           @click="openWrongPreview(row, q)">第{{ q.qno }}题</el-link>
+                           @click="openWrongPreview(q)">第{{ q.qno }}题</el-link>
                 </template>
                 <span v-else style="color:#67C23A">全对</span>
               </div>
@@ -99,45 +99,6 @@
         <el-button type="primary" @click="save" :loading="saving">保存</el-button>
       </template>
     </el-dialog>
-
-    <!-- 错题题目预览：点击考生管理中的错题号直接打开，并可在该考生所有错题间前后导航 -->
-    <el-dialog v-model="previewVisible" width="72%" top="5vh"
-               :title="`错题预览：${previewStudent} · 第 ${curWrong?.qno || ''} 题`">
-      <div class="wrong-nav">
-        <el-button size="small" :disabled="previewIdx <= 0" @click="stepPreview(-1)">← 上一题</el-button>
-        <span class="wrong-nav-info">
-          {{ previewIdx + 1 }} / {{ previewList.length }} · {{ curWrong?.paperTitle || '' }}
-        </span>
-        <el-button size="small" :disabled="previewIdx >= previewList.length - 1" @click="stepPreview(1)">
-          下一题 →
-        </el-button>
-      </div>
-      <div v-loading="previewLoading" class="question-preview">
-        <template v-if="previewQuestion">
-          <div class="preview-meta">
-            <el-tag size="small">{{ typeLabel(previewQuestion.qType) }}</el-tag>
-            <span v-if="previewQuestion.score">满分 {{ previewQuestion.score }} 分</span>
-            <span v-if="previewQuestion.difficulty">难度 {{ previewQuestion.difficulty }}</span>
-            <span v-if="previewQuestion.knowledge">知识点 {{ previewQuestion.knowledge }}</span>
-          </div>
-          <div class="preview-stem" v-html="previewQuestion.stem || '（无题干）'"></div>
-          <div v-if="previewImages.length" class="preview-images">
-            <el-image v-for="(src, i) in previewImages" :key="i" :src="src" fit="contain"
-                      class="preview-image" :preview-src-list="previewImages" preview-teleported />
-          </div>
-          <div v-for="opt in previewOptions" :key="opt.key" class="preview-option">
-            <b>{{ opt.key }}.</b> <span v-html="opt.content"></span>
-          </div>
-          <div class="preview-answer">
-            <b>标准答案：</b>{{ previewQuestion.answer || '—' }}
-          </div>
-          <div v-if="previewQuestion.analysis" class="preview-analysis">
-            <b>解析：</b><span v-html="previewQuestion.analysis"></span>
-          </div>
-        </template>
-        <el-empty v-else-if="!previewLoading" description="题目不存在或已被删除" />
-      </div>
-    </el-dialog>
   </div>
 </template>
 
@@ -145,10 +106,9 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import http, { Q_TYPE_LABELS } from '../api'
+import http from '../api'
 
 const router = useRouter()
-const typeLabel = t => Q_TYPE_LABELS[t] || t
 const rows = ref([]); const keyword = ref(''); const loading = ref(false)
 const className = ref('')          // 班级筛选（空=全部）
 const examPaperId = ref(null)      // 考试场次（试卷）筛选，null=全部
@@ -161,32 +121,6 @@ const classOptions = computed(() => {
 })
 const editVisible = ref(false); const saving = ref(false); const exporting = ref(false)
 const selected = ref([]); const batchDeleting = ref(false); const cleaning = ref(false)
-const previewVisible = ref(false); const previewLoading = ref(false)
-const previewList = ref([]); const previewIdx = ref(0)
-const previewQuestion = ref(null); const previewStudent = ref('')
-const curWrong = computed(() => previewList.value[previewIdx.value] || null)
-const previewOptions = computed(() => parseOptions(previewQuestion.value?.options))
-const previewImages = computed(() => String(previewQuestion.value?.imagePath || '')
-  .split(',').map(s => s.trim()).filter(Boolean)
-  .map(p => p.startsWith('/files/') ? p : '/files/' + p.replace(/^\/+/, '')))
-function parseOptions(s) {
-  if (!s) return []
-  try {
-    const v = JSON.parse(s)
-    if (Array.isArray(v)) {
-      return v.map((o, i) => ({
-        key: o?.key || String.fromCharCode(65 + i),
-        content: o?.content ?? o?.text ?? '',
-      }))
-    }
-    if (v && typeof v === 'object') {
-      return Object.entries(v).map(([k, c]) => ({ key: k, content: String(c) }))
-    }
-  } catch (e) { /* 非 JSON 时按行解析 */ }
-  return String(s).split(/\n/).map((line, i) => ({
-    key: String.fromCharCode(65 + i), content: line.trim(),
-  })).filter(o => o.content)
-}
 const editForm = ref({ id: null, studentNo: '', name: '', className: '', grade: '', gender: '' })
 
 async function load() {
@@ -273,38 +207,20 @@ async function cleanMissingPapers() {
 }
 
 /** 点击错题号：打开题目预览，并把该考生所有错题组成可前后切换的列表 */
-function openWrongPreview(row, q) {
-  const list = (row.exams || []).flatMap(e =>
-    (e.wrongQnos || []).map(x => ({ ...x, paperTitle: e.paperTitle })))
-  const idx = list.findIndex(x => x.gradeId === q.gradeId && String(x.qno) === String(q.qno))
-  previewList.value = list
-  previewIdx.value = idx >= 0 ? idx : 0
-  previewStudent.value = `${row.name || ''}（${row.studentNo || ''}）`
-  previewVisible.value = true
-  loadPreviewQuestion()
-}
-
-async function loadPreviewQuestion() {
-  const cur = curWrong.value
-  if (!cur?.questionId) {
-    previewQuestion.value = null
+/** 错题号跳转到对应试卷的单题预览页，并定位到该题 */
+function openWrongPreview(q) {
+  if (!q?.paperId) {
+    ElMessage.warning('该错题没有关联试卷，无法打开单题预览')
     return
   }
-  previewLoading.value = true
-  try {
-    previewQuestion.value = await http.get(`/question/${cur.questionId}`)
-  } catch (e) {
-    previewQuestion.value = null
-  } finally {
-    previewLoading.value = false
-  }
-}
-
-function stepPreview(d) {
-  const n = previewIdx.value + d
-  if (n < 0 || n >= previewList.value.length) return
-  previewIdx.value = n
-  loadPreviewQuestion()
+  router.push({
+    path: `/papers/${q.paperId}`,
+    query: {
+      preview: 'single',
+      paperItemId: q.paperItemId || '',
+      questionId: q.questionId || '',
+    },
+  })
 }
 
 /** 下载考生导入模板（表头 + 示例行 + 填写说明页） */
@@ -357,14 +273,4 @@ onMounted(async () => {
 .exam-tag { cursor: pointer; margin-right: 6px; }
 .wrong-line { line-height: 1.8; }
 .wrong-q { margin-right: 8px; font-weight: 600; }
-.wrong-nav { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
-.wrong-nav-info { color: #606266; font-size: 13px; }
-.question-preview { max-height: 66vh; overflow: auto; padding: 4px 8px; }
-.preview-meta { display: flex; gap: 12px; align-items: center; color: #909399; font-size: 12px; margin-bottom: 10px; }
-.preview-stem { font-size: 15px; line-height: 1.8; padding: 10px 12px; background: #f5f7fa; border-radius: 4px; margin-bottom: 10px; }
-.preview-images { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
-.preview-image { width: 180px; max-width: 100%; max-height: 180px; border: 1px solid #ebeef5; border-radius: 4px; background: #fff; }
-.preview-option { padding: 5px 12px; line-height: 1.7; }
-.preview-answer { margin-top: 12px; padding: 8px 12px; background: #f0f9eb; border-radius: 4px; color: #67c23a; }
-.preview-analysis { margin-top: 10px; line-height: 1.8; color: #606266; }
 </style>
