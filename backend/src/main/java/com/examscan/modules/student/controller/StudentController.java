@@ -33,6 +33,12 @@ public class StudentController {
         return R.ok(service.list(keyword, className, paperId));
     }
 
+    /** 清理阅卷记录中试卷已被删除的场次，返回清理条数 */
+    @PostMapping("/cleanup-missing-papers")
+    public R<Integer> cleanupMissingPapers() {
+        return R.ok(service.cleanupMissingPapers());
+    }
+
     /** 按考号查询考生（match），并返回考生库中紧排在后的下一个考生（next），考号修正联动用 */
     @GetMapping("/lookup/{no}")
     public R<Map<String, Object>> lookup(@PathVariable String no) {

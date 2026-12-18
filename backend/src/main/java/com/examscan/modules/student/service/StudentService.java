@@ -30,6 +30,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.math.BigDecimal;
 import java.util.*;
+import java.util.stream.Collectors;
 
 /**
  * 考生管理：名单导入（Excel）、维护、阅卷自动补录、成绩汇总导出。
@@ -121,7 +122,11 @@ public class StudentService {
             m.put("createTime", s.getCreateTime());
             List<Map<String, Object>> exams = new ArrayList<>();
             for (GradeSheet gs : byNo.getOrDefault(s.getStudentNo(), List.of())) {
-                Paper p = gs.getPaperId() == null ? null : paperMap.get(gs.getPaperId());
+                // 试卷已删除（逻辑删除）的记录不再作为「参加试卷」展示
+                if (gs.getPaperId() == null || !paperMap.containsKey(gs.getPaperId())) {
+                    continue;
+                }
+                Paper p = paperMap.get(gs.getPaperId());
                 Map<String, Object> e = new LinkedHashMap<>();
                 e.put("paperId", gs.getPaperId());
                 e.put("paperTitle", p == null ? "试卷 " + gs.getPaperId() : p.getTitle());
@@ -136,8 +141,22 @@ public class StudentService {
         return out;
     }
 
-    /** 一条阅卷记录的错题号列表（卷内题号，与成绩汇总导出口径一致） */
-    private List<String> wrongQnos(GradeSheet gs, Map<Long, Paper> paperMap) {
+    /** 清理阅卷记录中试卷已删除的场次（逻辑删除成绩快照，避免考生管理显示失效试卷） */
+    @Transactional(rollbackFor = Exception.class)
+    public int cleanupMissingPapers() {
+        List<Paper> papers = paperMapper.selectList(null);
+        Set<Long> ids = papers == null ? Set.of()
+                : papers.stream().map(Paper::getId).filter(Objects::nonNull).collect(Collectors.toSet());
+        LambdaQueryWrapper<GradeSheet> w = new LambdaQueryWrapper<GradeSheet>()
+                .isNotNull(GradeSheet::getPaperId);
+        if (!ids.isEmpty()) {
+            w.notIn(GradeSheet::getPaperId, ids);
+        }
+        return gradeSheetMapper.delete(w);
+    }
+
+    /** 一条阅卷记录的错题列表：卷内题号 + 题目ID（供前端直接预览题目） */
+    private List<Map<String, Object>> wrongQnos(GradeSheet gs, Map<Long, Paper> paperMap) {
         if (gs.getDetailJson() == null || gs.getDetailJson().isBlank() || gs.getPaperId() == null) {
             return List.of();
         }
@@ -157,7 +176,7 @@ public class StudentService {
             itemNo.put(it.getId(), String.valueOf(no));
             no++;
         }
-        List<String> wrong = new ArrayList<>();
+        List<Map<String, Object>> wrong = new ArrayList<>();
         try {
             List<Map<String, Object>> details = json.readValue(gs.getDetailJson(),
                     new TypeReference<List<Map<String, Object>>>() {
@@ -172,7 +191,13 @@ public class StudentService {
                 BigDecimal full = toBd(d.get("score"));
                 if (got != null && full != null && got.compareTo(full) < 0) {
                     Long itemId = Long.valueOf(String.valueOf(idv));
-                    wrong.add(itemNo.getOrDefault(itemId, String.valueOf(itemId)));
+                    Map<String, Object> w = new LinkedHashMap<>();
+                    w.put("qno", itemNo.getOrDefault(itemId, String.valueOf(itemId)));
+                    w.put("questionId", d.get("questionId"));
+                    w.put("paperItemId", itemId);
+                    w.put("gradeId", gs.getId());
+                    w.put("paperId", gs.getPaperId());
+                    wrong.add(w);
                 }
             }
         } catch (Exception e) {
