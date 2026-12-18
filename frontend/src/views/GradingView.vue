@@ -358,7 +358,7 @@
                :title="`调整重新识别：${recheckTitle}`">
       <div v-loading="recheckLoading">
         <el-alert type="info" :closable="false" show-icon
-                  title="修改各题识别答案后点击保存并重新判分；客观题按标准答案自动判分，主观题只更新识别文本，不改已有得分。" />
+                  title="选择题/判断题请点「重新识别涂点」重算涂卡；主观题可点「重新OCR」。修改识别答案后点保存并重新判分。" />
         <div style="display:flex;align-items:center;gap:10px;margin:10px 0;flex-wrap:wrap">
           <span style="font-size:12px;color:#909399">共 {{ recheckRows.length }} 题，已修改 {{ recheckChangedCount }} 题</span>
           <el-button size="small" @click="recheckDlg = false">取消</el-button>
@@ -376,6 +376,9 @@
           <el-table-column label="识别答案（可修改）" min-width="220">
             <template #default="{ row }">
               <el-input v-model="row.editAnswer" size="small" clearable placeholder="学生作答 / OCR 文本" />
+              <div v-if="row.fills && Object.keys(row.fills).length" style="font-size:12px;color:#909399;margin-top:2px">
+                涂点：{{ fillText(row.fills) }}
+              </div>
               <div v-if="row.ocrAnswer" style="font-size:12px;color:#909399;margin-top:2px">
                 OCR：{{ row.ocrAnswer }}
               </div>
@@ -394,7 +397,9 @@
           </el-table-column>
           <el-table-column label="操作" width="110">
             <template #default="{ row }">
-              <el-button size="small" :loading="row._ocrLoading" @click="reocrRow(row)">重新OCR</el-button>
+              <el-button size="small" :loading="row._ocrLoading" @click="reocrRow(row)">
+                {{ isBubbleQ(row) ? '重新识别涂点' : '重新OCR' }}
+              </el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -738,6 +743,8 @@ const recheckDlg = ref(false); const recheckLoading = ref(false); const recheckS
 const recheckGradeId = ref(null); const recheckTitle = ref(''); const recheckRows = ref([])
 const recheckChangedCount = computed(() => recheckRows.value.filter(r =>
   String(r.editAnswer || '').trim() !== String(r._origAnswer || '').trim()).length)
+const isBubbleQ = row => row && (row.qType === 'CHOICE' || row.qType === 'JUDGE')
+const fillText = fills => Object.entries(fills || {}).map(([k, v]) => `${k}:${v}`).join('  ')
 
 async function openRecheck(row) {
   recheckGradeId.value = row.id
@@ -762,6 +769,18 @@ async function reocrRow(row) {
   if (!recheckGradeId.value || !row.paperItemId) return
   row._ocrLoading = true
   try {
+    if (isBubbleQ(row)) {
+      const r = await http.post(`/grading/${recheckGradeId.value}/recheck-bubble/${row.paperItemId}`)
+      row.editAnswer = r.studentAnswer || ''
+      row.studentAnswer = row.editAnswer
+      row.fills = r.fills || {}
+      row.verdict = r.verdict
+      row.gotScore = r.gotScore
+      row._origAnswer = row.editAnswer
+      ElMessage.success(`已重识别涂点：${row.editAnswer || '未涂'}，得分 ${r.gotScore}`)
+      await loadRecords()
+      return
+    }
     const r = await http.get(`/grading/${recheckGradeId.value}/cell/${row.paperItemId}/ocr`)
     const text = String(r?.text || '').trim()
     if (!text) {

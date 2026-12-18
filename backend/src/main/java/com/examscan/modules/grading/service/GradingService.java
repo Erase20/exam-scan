@@ -875,6 +875,135 @@ public class GradingService {
         }
     }
 
+    /** 单题重识别涂卡：复用作答区截图重算 fills/答案/判定/得分，并写回该条记录 */
+    @SuppressWarnings("unchecked")
+    public Map<String, Object> redetectBubble(Long gradeId, Long paperItemId) {
+        GradeSheet gs = gradeSheetMapper.selectById(gradeId);
+        if (gs == null) throw new BizException("阅卷记录不存在");
+        try {
+            List<Map<String, Object>> details = json.readValue(
+                    gs.getDetailJson() == null ? "[]" : gs.getDetailJson(), List.class);
+            Map<String, Object> detail = null;
+            for (Map<String, Object> d : details) {
+                if (d.get("paperItemId") instanceof Number n && n.longValue() == paperItemId) {
+                    detail = d;
+                    break;
+                }
+            }
+            if (detail == null) throw new BizException("该题不在本条阅卷记录中");
+            String qType = String.valueOf(detail.get("qType"));
+            if (!"CHOICE".equals(qType) && !"JUDGE".equals(qType)) {
+                throw new BizException("该题不是涂卡题");
+            }
+
+            AnswerSheet sheet = null;
+            if (gs.getSheetId() != null) sheet = sheetMapper.selectAnyById(gs.getSheetId());
+            if (sheet == null && gs.getPaperId() != null) sheet = sheetMapper.selectLatestAnyByPaper(gs.getPaperId());
+            if (sheet == null || sheet.getLayoutJson() == null) throw new BizException("答题卡模板布局缺失");
+            Map<String, Object> layout = json.readValue(sheet.getLayoutJson(), Map.class);
+            int pageH = num(layout.get("pageHeight"), 3508);
+            Map<String, Object> cell = null;
+            Object cells = layout.get("cells");
+            if (cells instanceof List<?> list) {
+                for (Object o : list) {
+                    if (!(o instanceof Map<?, ?> m)) continue;
+                    if (num(m.get("paperItemId"), 0) == paperItemId) {
+                        cell = (Map<String, Object>) m;
+                        break;
+                    }
+                }
+            }
+            if (cell == null || !(cell.get("bubbles") instanceof List<?> bubbles)) {
+                throw new BizException("答题卡模板中找不到该题涂点");
+            }
+
+            // 优先用该题已保存的作答区截图：坐标相对 cell.box，多页记录也不受影响。
+            // 老记录缺截图时退回校正整图，按页高平移到单页坐标。
+            BufferedImage img = null;
+            boolean useCrop = false;
+            byte[] crop = loadCellCrop(gs.getId(), paperItemId);
+            if (crop != null) {
+                img = ImageIO.read(new ByteArrayInputStream(crop));
+                useCrop = img != null;
+            }
+            if (img == null) {
+                byte[] norm = loadNormImage(gs.getId());
+                if (norm != null) img = ImageIO.read(new ByteArrayInputStream(norm));
+            }
+            if (img == null) throw new BizException("找不到该题作答区截图或校正图，无法重识别");
+
+            Map<?, ?> box = cell.get("box") instanceof Map ? (Map<?, ?>) cell.get("box") : Map.of();
+            int bx = useCrop ? num(box.get("x"), 0) : 0;
+            int by = useCrop ? num(box.get("y"), 0) : num(cell.get("page"), 0) * pageH;
+            Map<String, Double> fills = new LinkedHashMap<>();
+            Map<String, double[]> stats = new LinkedHashMap<>();
+            for (Object bo : bubbles) {
+                if (!(bo instanceof Map<?, ?> b)) continue;
+                String key = String.valueOf(b.get("key"));
+                double[] st = bubbleStat(img, num(b.get("cx"), 0) - bx, num(b.get("cy"), 0) - by,
+                        num(b.get("r"), 20));
+                stats.put(key, st);
+                fills.put(key, Math.round(st[0] * 1000) / 1000.0);
+            }
+            List<Map.Entry<String, Double>> sorted = new ArrayList<>(fills.entrySet());
+            sorted.sort(Map.Entry.<String, Double>comparingByValue().reversed());
+            double topFill = sorted.isEmpty() ? 0 : sorted.get(0).getValue();
+            double secondFill = sorted.size() > 1 ? sorted.get(1).getValue() : 0;
+            String pickKey = sorted.isEmpty() ? null : sorted.get(0).getKey();
+            boolean marked = pickKey != null && topFill >= FILL_THRESHOLD
+                    && (topFill >= 0.6 || topFill - secondFill >= 0.18);
+            if (!marked && stats.size() >= 2) {
+                double sumMean = 0, minMean = Double.MAX_VALUE;
+                String minKey = null;
+                for (Map.Entry<String, double[]> en : stats.entrySet()) {
+                    sumMean += en.getValue()[1];
+                    if (en.getValue()[1] < minMean) {
+                        minMean = en.getValue()[1];
+                        minKey = en.getKey();
+                    }
+                }
+                double avgOthers = (sumMean - minMean) / (stats.size() - 1);
+                if (avgOthers - minMean >= REL_GRAY_DIFF && minMean <= REL_MAX_MEAN) {
+                    marked = true;
+                    pickKey = minKey;
+                }
+            }
+            String studentAns = marked ? pickKey : "";
+            String std = normalizeAnswer(String.valueOf(detail.get("standardAnswer") == null ? "" : detail.get("standardAnswer")));
+            boolean ok = marked && (std.equals(studentAns) || std.contains(studentAns));
+            BigDecimal full = toBigDecimal(detail.get("score"));
+            detail.put("fills", fills);
+            detail.put("studentAnswer", studentAns);
+            detail.put("verdict", !marked ? "BLANK" : (ok ? "CORRECT" : "WRONG"));
+            detail.put("gotScore", ok ? full : BigDecimal.ZERO);
+
+            BigDecimal objSum = BigDecimal.ZERO, subjSum = BigDecimal.ZERO;
+            for (Map<String, Object> d : details) {
+                BigDecimal s = toBigDecimal(d.get("gotScore"));
+                if (isSubjective(String.valueOf(d.get("qType")))) subjSum = subjSum.add(s);
+                else objSum = objSum.add(s);
+            }
+            gs.setObjectiveScore(objSum.setScale(1, RoundingMode.HALF_UP));
+            gs.setSubjectiveScore(subjSum.setScale(1, RoundingMode.HALF_UP));
+            gs.setTotalScore(objSum.add(subjSum).setScale(1, RoundingMode.HALF_UP));
+            gs.setDetailJson(json.writeValueAsString(details));
+            gradeSheetMapper.updateById(gs);
+
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("studentAnswer", studentAns);
+            out.put("verdict", detail.get("verdict"));
+            out.put("gotScore", detail.get("gotScore"));
+            out.put("fills", fills);
+            out.put("objectiveScore", gs.getObjectiveScore());
+            out.put("totalScore", gs.getTotalScore());
+            return out;
+        } catch (BizException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BizException("涂卡题重识别失败: " + e.getMessage());
+        }
+    }
+
     /** 主观题题型（给分计入主观题得分；其余为客观题自动判分） */
     private static final Set<String> SUBJECTIVE_TYPES = Set.of("FILL", "CALC", "ANSWER", "EXPERIMENT", "DRAW", "OTHER");
 

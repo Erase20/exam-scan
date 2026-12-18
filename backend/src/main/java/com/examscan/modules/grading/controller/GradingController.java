@@ -108,6 +108,13 @@ public class GradingController {
         return R.ok(service.recheck(id, items));
     }
 
+    /** 单题重识别涂卡：按已保存作答区截图重算涂点、答案与得分 */
+    @PostMapping("/{id}/recheck-bubble/{paperItemId}")
+    public R<Map<String, Object>> redetectBubble(@PathVariable Long id,
+                                                 @PathVariable Long paperItemId) {
+        return R.ok(service.redetectBubble(id, paperItemId));
+    }
+
     /** 补录/修改学号、班级与姓名（三者允许人工更正；三者一致则在阅卷统计中合并为一条成绩） */
     @PostMapping("/{id}/info")
     public R<GradeSheet> info(@PathVariable Long id, @RequestBody Map<String, String> body) {
