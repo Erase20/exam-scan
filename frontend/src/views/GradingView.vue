@@ -464,7 +464,9 @@ function recordRowKey(row) { return row.__group ? `group-${row.groupKey}` : row.
 function recordRowClass({ row }) { return row.__group ? 'rec-group-row' : '' }
 function recordSpanMethod({ row, columnIndex }) {
   if (!row.__group) return
-  return columnIndex === 0 ? { rowspan: 1, colspan: 13 } : { rowspan: 0, colspan: 0 }
+  if (columnIndex === 0) return { rowspan: 1, colspan: 1 }
+  if (columnIndex === 1) return { rowspan: 1, colspan: 12 }
+  return { rowspan: 0, colspan: 0 }
 }
 const savingScore = ref(false)
 const gradeMode = ref(localStorage.getItem('examGradeMode') || 'ocr')
