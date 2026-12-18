@@ -218,6 +218,10 @@
                    style="width:150px" size="small">
           <el-option v-for="c in recClassOptions" :key="c" :label="c" :value="c" />
         </el-select>
+        <el-select v-model="recFilter.paperTitle" placeholder="按试卷名称筛选" clearable filterable
+                   style="width:200px" size="small">
+          <el-option v-for="p in papers" :key="p.id" :label="p.title" :value="p.title" />
+        </el-select>
         <el-button size="small" @click="collapseAllGroups">折叠全部试卷</el-button>
         <el-button size="small" @click="expandAllGroups">展开全部试卷</el-button>
         <span style="font-size:12px;color:#909399">
@@ -376,8 +380,9 @@ const grading = ref(false); const result = ref(null); const records = ref([])
 // 考号本地已改、尚未保存确认的行：轮询时保留本地值，避免被服务器旧值打回
 const dirtyInfoIds = new Set()
 
-// ---------- 阅卷记录筛选（考号/姓名/班级） ----------
-const recFilter = reactive({ no: '', name: '', className: '' })
+// ---------- 阅卷记录筛选（考号/姓名/班级/试卷名称） ----------
+const recFilter = reactive({ no: '', name: '', className: '', paperTitle: '' })
+const paperTitleOf = pid => papers.value.find(p => String(p.id) === String(pid))?.title || `试卷 ${pid}`
 // 默认按考号升序：纯数字考号按数值排（2 排在 10 前），非数字按文本排，空号排最后
 const recSort = ref(localStorage.getItem('examRecSort') || 'noAsc')
 const saveRecSort = () => localStorage.setItem('examRecSort', recSort.value)
@@ -397,10 +402,12 @@ const filteredRecords = computed(() => {
   const no = recFilter.no.trim().toLowerCase()
   const nm = recFilter.name.trim().toLowerCase()
   const cls = recFilter.className.trim().toLowerCase()
+  const pt = recFilter.paperTitle.trim().toLowerCase()
   const rows = (records.value || []).filter(r =>
     (!no || String(r.studentNo || '').toLowerCase().includes(no)) &&
     (!nm || String(r.studentName || '').toLowerCase().includes(nm)) &&
-    (!cls || String(r.className || '').toLowerCase().includes(cls))
+    (!cls || String(r.className || '').toLowerCase().includes(cls)) &&
+    (!pt || paperTitleOf(r.paperId).toLowerCase().includes(pt))
   )
   const mode = recSort.value
   if (mode === 'noAsc' || mode === 'noDesc') {
@@ -424,7 +431,6 @@ const recClassOptions = computed(() => {
 
 // ---------- 阅卷记录按试卷名称分组 ----------
 const collapsedGroups = ref(new Set())
-const paperTitleOf = pid => papers.value.find(p => String(p.id) === String(pid))?.title || `试卷 ${pid}`
 const groupedRecords = computed(() => {
   const groups = new Map()
   for (const r of filteredRecords.value) {
