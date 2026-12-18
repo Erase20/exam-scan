@@ -218,14 +218,29 @@
                    style="width:150px" size="small">
           <el-option v-for="c in recClassOptions" :key="c" :label="c" :value="c" />
         </el-select>
+        <el-button size="small" @click="collapseAllGroups">折叠全部试卷</el-button>
+        <el-button size="small" @click="expandAllGroups">展开全部试卷</el-button>
         <span style="font-size:12px;color:#909399">
-          显示 {{ filteredRecords.length }} / {{ records.length }} 条；导出与批量删除只作用于筛选后的记录
+          显示 {{ filteredRecords.length }} / {{ records.length }} 条；已按试卷名称分组，导出与批量删除仍只作用于筛选后的记录
         </span>
       </div>
-      <el-table ref="recTableRef" :data="filteredRecords" row-key="id" size="small" style="margin-top:8px"
+      <el-table ref="recTableRef" :data="groupedRecords" :row-key="recordRowKey" size="small"
+                style="margin-top:8px" :span-method="recordSpanMethod" :row-class-name="recordRowClass"
                 @selection-change="s => recSel = s">
-        <el-table-column type="selection" width="40" reserve-selection />
-        <el-table-column prop="id" label="ID" width="60" />
+        <el-table-column type="selection" width="40" reserve-selection :selectable="r => !r.__group" />
+        <el-table-column prop="id" label="ID" width="60">
+          <template #default="{ row }">
+            <div v-if="row.__group" class="rec-group-head" @click="toggleGroup(row.groupKey)">
+              <span class="rec-group-arrow">{{ isGroupCollapsed(row.groupKey) ? '▶' : '▼' }}</span>
+              <b>{{ row.paperTitle }}</b>
+              <span class="rec-group-meta">{{ row.groupCount }} 条 · 合计 {{ row.groupTotal }} 分</span>
+              <el-button link type="primary" size="small" @click.stop="toggleGroup(row.groupKey)">
+                {{ isGroupCollapsed(row.groupKey) ? '展开' : '折叠' }}
+              </el-button>
+            </div>
+            <span v-else>{{ row.id }}</span>
+          </template>
+        </el-table-column>
         <el-table-column prop="createTime" label="时间" width="150" class-name="col-optional">
           <template #default="{ row }">{{ (row.createTime || '').replace('T', ' ').slice(0, 19) }}</template>
         </el-table-column>
@@ -406,6 +421,51 @@ const recClassOptions = computed(() => {
   const set = new Set((records.value || []).map(r => r.className).filter(c => c && c !== '待确认'))
   return [...set].sort((a, b) => String(a).localeCompare(String(b), 'zh'))
 })
+
+// ---------- 阅卷记录按试卷名称分组 ----------
+const collapsedGroups = ref(new Set())
+const paperTitleOf = pid => papers.value.find(p => String(p.id) === String(pid))?.title || `试卷 ${pid}`
+const groupedRecords = computed(() => {
+  const groups = new Map()
+  for (const r of filteredRecords.value) {
+    const title = paperTitleOf(r.paperId)
+    if (!groups.has(title)) {
+      groups.set(title, { title, count: 0, total: 0, rows: [] })
+    }
+    const g = groups.get(title)
+    g.count++
+    g.total += Number(r.totalScore || 0)
+    g.rows.push(r)
+  }
+  const out = []
+  for (const g of [...groups.values()].sort((a, b) => a.title.localeCompare(b.title, 'zh'))) {
+    out.push({
+      __group: true,
+      groupKey: g.title,
+      paperTitle: g.title,
+      groupCount: g.count,
+      groupTotal: Number(g.total.toFixed(1)),
+    })
+    if (!collapsedGroups.value.has(g.title)) out.push(...g.rows)
+  }
+  return out
+})
+function isGroupCollapsed(key) { return collapsedGroups.value.has(key) }
+function toggleGroup(key) {
+  const s = new Set(collapsedGroups.value)
+  if (s.has(key)) s.delete(key); else s.add(key)
+  collapsedGroups.value = s
+}
+function collapseAllGroups() {
+  collapsedGroups.value = new Set([...new Set(filteredRecords.value.map(r => paperTitleOf(r.paperId)))])
+}
+function expandAllGroups() { collapsedGroups.value = new Set() }
+function recordRowKey(row) { return row.__group ? `group-${row.groupKey}` : row.id }
+function recordRowClass({ row }) { return row.__group ? 'rec-group-row' : '' }
+function recordSpanMethod({ row, columnIndex }) {
+  if (!row.__group) return
+  return columnIndex === 0 ? { rowspan: 1, colspan: 13 } : { rowspan: 0, colspan: 0 }
+}
 const savingScore = ref(false)
 const gradeMode = ref(localStorage.getItem('examGradeMode') || 'ocr')
 const saveGradeMode = () => localStorage.setItem('examGradeMode', gradeMode.value)
@@ -966,6 +1026,14 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.rec-group-row, .rec-group-row :deep(td.el-table__cell) { background: #f0f6ff !important; }
+.rec-group-head {
+  display: flex; align-items: center; gap: 10px; min-width: 0;
+  cursor: pointer; color: #303133; font-weight: 600;
+}
+.rec-group-head b { color: #409eff; white-space: nowrap; }
+.rec-group-arrow { color: #909399; width: 12px; }
+.rec-group-meta { color: #909399; font-size: 12px; font-weight: 400; }
 .mobile-qr-box { text-align: center; }
 .mobile-qr { margin: 0 auto; display: block; }
 .mobile-hint { font-size: 12px; color: #909399; line-height: 1.7; margin-top: 10px; text-align: left; }
