@@ -1,31 +1,42 @@
 package com.examscan.modules.question.controller;
 
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.examscan.common.BizException;
 import com.examscan.common.R;
 import com.examscan.modules.grading.service.GradingService;
 import com.examscan.modules.paper.service.PaperService;
+import com.examscan.modules.paper.entity.PaperItem;
+import com.examscan.modules.paper.mapper.PaperItemMapper;
 import com.examscan.modules.question.dto.QuestionQuery;
 import com.examscan.modules.question.service.QuestionDedupService;
 import com.examscan.modules.question.entity.Question;
 import com.examscan.modules.question.mapper.QuestionMapper;
 import com.examscan.modules.question.service.QuestionExportService;
 import com.examscan.modules.question.service.QuestionSearchService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.BeanUtils;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.Set;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.function.Function;
 
 @RestController
 @RequestMapping("/api/question")
@@ -35,6 +46,7 @@ public class QuestionController {
     private final QuestionSearchService searchService;
     private final QuestionExportService exportService;
     private final QuestionMapper questionMapper;
+    private final PaperItemMapper paperItemMapper;
     private final PaperService paperService;
     private final GradingService gradingService;
     private final QuestionDedupService dedupService;
@@ -156,6 +168,128 @@ public class QuestionController {
         return R.ok();
     }
 
+    /** 合并多道题：保留第一道，其他题内容并入并把试卷引用重定向到保留题 */
+    @PostMapping("/merge")
+    @Transactional(rollbackFor = Exception.class)
+    public R<Map<String, Object>> merge(@RequestBody Map<String, Object> body) {
+        List<Long> ids = parseIds(body.get("ids"));
+        if (ids.size() < 2) {
+            throw new BizException("请至少选择两道题进行合并");
+        }
+        List<Question> qs = questionMapper.selectBatchIds(ids);
+        if (qs.size() != ids.size()) {
+            throw new BizException("部分题目不存在，无法合并");
+        }
+        Map<Long, Question> byId = new LinkedHashMap<>();
+        for (Question q : qs) byId.put(q.getId(), q);
+        Question keep = byId.get(ids.get(0));
+        String oldAnswer = keep.getAnswer();
+
+        keep.setStem(joinText(qs, Question::getStem, "\n"));
+        keep.setOptions(mergeOptions(qs));
+        keep.setAnswer(joinText(qs, Question::getAnswer, "；"));
+        keep.setAnalysis(joinText(qs, Question::getAnalysis, "\n"));
+        keep.setKnowledge(joinText(qs, Question::getKnowledge, "，"));
+        keep.setImagePath(mergeImages(qs));
+        keep.setHasImage(keep.getImagePath() == null || keep.getImagePath().isBlank() ? 0 : 1);
+        BigDecimal score = BigDecimal.ZERO;
+        for (Question q : qs) score = score.add(q.getScore() == null ? BigDecimal.ZERO : q.getScore());
+        keep.setScore(score);
+        questionMapper.updateById(keep);
+
+        int redirected = 0, removedRefs = 0;
+        for (int i = 1; i < ids.size(); i++) {
+            Long sid = ids.get(i);
+            List<PaperItem> refs = paperItemMapper.selectList(
+                    new LambdaQueryWrapper<PaperItem>().eq(PaperItem::getQuestionId, sid));
+            for (PaperItem ref : refs) {
+                Long exists = paperItemMapper.selectCount(new LambdaQueryWrapper<PaperItem>()
+                        .eq(PaperItem::getPaperId, ref.getPaperId())
+                        .eq(PaperItem::getQuestionId, keep.getId()));
+                if (exists != null && exists > 0) {
+                    paperItemMapper.deleteById(ref.getId());
+                    removedRefs++;
+                } else {
+                    ref.setQuestionId(keep.getId());
+                    paperItemMapper.updateById(ref);
+                    redirected++;
+                }
+            }
+            questionMapper.deleteById(sid);
+        }
+        if (!Objects.equals(oldAnswer, keep.getAnswer())) {
+            gradingService.regradeQuestion(keep.getId());
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("keepId", keep.getId());
+        out.put("merged", ids.size() - 1);
+        out.put("redirected", redirected);
+        out.put("removedRefs", removedRefs);
+        return R.ok(out);
+    }
+
+    /** 拆分一道题：第一段更新原题保留试卷引用，其余段生成新题 */
+    @PostMapping("/split")
+    @Transactional(rollbackFor = Exception.class)
+    public R<Map<String, Object>> split(@RequestBody Map<String, Object> body) {
+        List<Long> ids = parseIds(body.containsKey("id") ? List.of(body.get("id")) : body.get("ids"));
+        if (ids.size() != 1) throw new BizException("请选择一道题进行拆分");
+        Question origin = questionMapper.selectById(ids.get(0));
+        if (origin == null) throw new BizException("题目不存在");
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> parts = (List<Map<String, Object>>) body.get("parts");
+        if (parts == null || parts.size() < 2) throw new BizException("请至少拆成两段");
+
+        BigDecimal total = origin.getScore() == null ? BigDecimal.ZERO : origin.getScore();
+        int n = parts.size();
+        BigDecimal each = total.divide(BigDecimal.valueOf(n), 1, RoundingMode.HALF_UP);
+        BigDecimal used = BigDecimal.ZERO;
+        String oldAnswer = origin.getAnswer();
+        List<Long> outIds = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            Map<String, Object> part = parts.get(i);
+            Question q = origin;
+            if (i > 0) {
+                q = new Question();
+                BeanUtils.copyProperties(origin, q);
+                q.setId(null);
+                q.setCreateTime(null);
+                q.setUpdateTime(null);
+                q.setDeleted(0);
+            }
+            q.setStem(str(part.get("stem")));
+            q.setOptions(optionsOf(part.get("options")));
+            q.setAnswer(str(part.get("answer")));
+            q.setAnalysis(str(part.get("analysis")));
+            if (part.containsKey("courseNo")) q.setCourseNo(str(part.get("courseNo")));
+            if (part.containsKey("knowledge")) q.setKnowledge(str(part.get("knowledge")));
+            BigDecimal score = part.containsKey("score") && part.get("score") != null
+                    ? new BigDecimal(String.valueOf(part.get("score")))
+                    : (i == n - 1 ? total.subtract(used) : each);
+            q.setScore(score);
+            used = used.add(score);
+            String images = part.containsKey("imagePath") ? str(part.get("imagePath"))
+                    : (i == 0 ? origin.getImagePath() : "");
+            q.setImagePath(images);
+            q.setHasImage(images == null || images.isBlank() ? 0 : 1);
+            q.setQNo(origin.getQNo() == null ? null : origin.getQNo() + "-" + (i + 1));
+            if (i == 0) {
+                questionMapper.updateById(q);
+                outIds.add(origin.getId());
+            } else {
+                questionMapper.insert(q);
+                outIds.add(q.getId());
+            }
+        }
+        if (!Objects.equals(oldAnswer, origin.getAnswer())) {
+            gradingService.regradeQuestion(origin.getId());
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ids", outIds);
+        out.put("count", outIds.size());
+        return R.ok(out);
+    }
+
     /**
      * 批量设置课号（仅更新 course_no，不改动题目其他字段）。
      * courseNo 传空字符串表示批量清空课号。
@@ -239,6 +373,75 @@ public class QuestionController {
         m.put("deletedQuestions", n);
         m.put("deletedPaperItems", items);
         return R.ok(m);
+    }
+
+    private static List<Long> parseIds(Object raw) {
+        LinkedHashSet<Long> ids = new LinkedHashSet<>();
+        if (raw instanceof Iterable<?> it) {
+            for (Object o : it) {
+                if (o == null) continue;
+                try {
+                    ids.add(o instanceof Number n ? n.longValue() : Long.valueOf(String.valueOf(o).trim()));
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+        return new ArrayList<>(ids);
+    }
+
+    private static String str(Object o) {
+        return o == null ? "" : String.valueOf(o).trim();
+    }
+
+    private static String joinText(List<Question> qs, Function<Question, String> getter, String sep) {
+        List<String> parts = new ArrayList<>();
+        for (Question q : qs) {
+            String v = getter.apply(q);
+            if (v != null && !v.isBlank()) parts.add(v.trim());
+        }
+        return String.join(sep, parts);
+    }
+
+    private static String mergeImages(List<Question> qs) {
+        LinkedHashSet<String> urls = new LinkedHashSet<>();
+        for (Question q : qs) {
+            if (q.getImagePath() == null) continue;
+            for (String u : q.getImagePath().split(",")) {
+                if (!u.isBlank()) urls.add(u.trim());
+            }
+        }
+        return String.join(",", urls);
+    }
+
+    private String mergeOptions(List<Question> qs) {
+        ObjectMapper om = new ObjectMapper();
+        List<Object> out = new ArrayList<>();
+        for (Question q : qs) {
+            String s = q.getOptions();
+            if (s == null || s.isBlank()) continue;
+            try {
+                List<?> arr = om.readValue(s, List.class);
+                out.addAll(arr);
+            } catch (Exception e) {
+                for (String line : s.split("\n")) if (!line.isBlank()) out.add(line.trim());
+            }
+        }
+        try {
+            return om.writeValueAsString(out);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private String optionsOf(Object o) {
+        if (o instanceof List<?> list) {
+            try {
+                return new ObjectMapper().writeValueAsString(list);
+            } catch (Exception e) {
+                return "";
+            }
+        }
+        return str(o);
     }
 
     private static Object num(Map<String, Object> m, String... keys) {

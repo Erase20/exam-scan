@@ -723,6 +723,73 @@ public class PaperService {
         return out;
     }
 
+    /** 按课号排序：只重排各大题内部的小题，大题顺序保持不变 */
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> sortByCourseNo(Long paperId) {
+        List<PaperItem> items = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
+                .eq(PaperItem::getPaperId, paperId)
+                .orderByAsc(PaperItem::getSectionNo)
+                .orderByAsc(PaperItem::getSortNo));
+        if (items.isEmpty()) {
+            throw new BizException("试卷还没有题目");
+        }
+        Set<Long> qids = items.stream().map(PaperItem::getQuestionId)
+                .filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<Long, String> courseNos = new HashMap<>();
+        if (!qids.isEmpty()) {
+            for (Question q : questionMapper.selectBatchIds(qids)) {
+                courseNos.put(q.getId(), q.getCourseNo() == null ? "" : q.getCourseNo().trim());
+            }
+        }
+        Map<Integer, List<PaperItem>> sections = new LinkedHashMap<>();
+        for (PaperItem it : items) {
+            sections.computeIfAbsent(it.getSectionNo(), k -> new ArrayList<>()).add(it);
+        }
+        int changed = 0;
+        for (List<PaperItem> group : sections.values()) {
+            List<PaperItem> sorted = new ArrayList<>(group);
+            sorted.sort(Comparator
+                    .comparing((PaperItem it) -> courseNos.getOrDefault(it.getQuestionId(), ""),
+                            PaperService::compareCourseNo)
+                    .thenComparing(it -> it.getSortNo() == null ? Integer.MAX_VALUE : it.getSortNo())
+                    .thenComparing(PaperItem::getId));
+            for (int i = 0; i < sorted.size(); i++) {
+                PaperItem it = sorted.get(i);
+                if (it.getSortNo() == null || it.getSortNo() != i + 1) {
+                    it.setSortNo(i + 1);
+                    itemMapper.updateById(it);
+                    changed++;
+                }
+            }
+        }
+        int sheets = 0;
+        Long cnt = answerSheetMapper.selectCount(new LambdaQueryWrapper<AnswerSheet>()
+                .eq(AnswerSheet::getPaperId, paperId)
+                .eq(AnswerSheet::getDeleted, 0));
+        if (cnt != null && cnt > 0) {
+            sheets = regenerateSheets(paperId);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("changed", changed);
+        out.put("sections", sections.size());
+        out.put("sheetsRegenerated", sheets);
+        return out;
+    }
+
+    /** 课号排序：纯数字按数值，其他按字典序，数字在前，空课号排末尾 */
+    private static int compareCourseNo(String a, String b) {
+        boolean ea = a == null || a.isBlank();
+        boolean eb = b == null || b.isBlank();
+        if (ea && eb) return 0;
+        if (ea) return 1;
+        if (eb) return -1;
+        boolean na = a.matches("\\d+");
+        boolean nb = b.matches("\\d+");
+        if (na && nb) return new BigDecimal(a).compareTo(new BigDecimal(b));
+        if (na != nb) return na ? -1 : 1;
+        return a.compareTo(b);
+    }
+
     /**
      * 生成选项重排映射：新位置 i 显示原选项 order[i]。
      * 返回 null 表示不需要重排（选项不足 2 个或恰好打回原序）。

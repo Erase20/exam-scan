@@ -50,14 +50,14 @@
           <div v-for="(u, i) in images" :key="u + i" class="img-item">
             <el-image :src="u" :preview-src-list="images" :initial-index="i" preview-teleported
                       fit="cover" style="width:88px;height:88px;border-radius:4px;border:1px solid #eee" />
-            <el-button type="danger" text size="small" @click="images.splice(i, 1)">移除</el-button>
+            <el-button type="danger" text size="small" @click="removeImage(i)">移除</el-button>
           </div>
         </div>
-        <el-upload :show-file-list="false" :http-request="uploadImage"
-                   accept="image/png,image/jpeg,image/gif,image/bmp">
-          <el-button size="small" :loading="uploading">+ 上传配图</el-button>
+        <el-upload drag multiple :show-file-list="false" :http-request="uploadImage"
+                   accept="image/png,image/jpeg,image/gif,image/bmp" class="image-dropzone">
+          <div>将图片拖到此处，或点击上传（可多选）</div>
         </el-upload>
-        <div class="hint">配图会随题干显示并插入导出的 Word；移除仅取消引用，不删除原文件。</div>
+        <div class="hint">配图会随题干显示并插入导出的 Word；移除后保存会一并删除图片资源（仍被其他题目引用时保留）。</div>
       </el-form-item>
 
       <el-form-item :label="form.qType === 'CHOICE' ? '选择答案' : '答案'">
@@ -109,6 +109,8 @@ const title = computed(() => props.draft
 const form = ref({})
 const optRows = ref([])
 const images = ref([])
+const originalImages = ref([])
+const removedImages = ref([])
 const saving = ref(false)
 const uploading = ref(false)
 
@@ -141,6 +143,8 @@ function init() {
   }
   optRows.value = parseOpts(q.options)
   images.value = imgList(q.imagePath)
+  originalImages.value = [...images.value]
+  removedImages.value = []
 }
 
 watch(() => props.modelValue, v => { if (v) init() })
@@ -156,6 +160,13 @@ const choiceKeys = computed(() => {
   return ks.length ? ks : ['A', 'B', 'C', 'D']
 })
 
+function removeImage(i) {
+  const url = images.value.splice(i, 1)[0]
+  if (url && originalImages.value.includes(url) && !removedImages.value.includes(url)) {
+    removedImages.value.push(url)
+  }
+}
+
 async function uploadImage(opt) {
   uploading.value = true
   try {
@@ -163,6 +174,7 @@ async function uploadImage(opt) {
     fd.append('file', opt.file)
     const r = await http.post('/file/upload', fd)
     images.value.push(r.url)
+    removedImages.value = removedImages.value.filter(u => u !== r.url)
     ElMessage.success('配图已上传')
   } finally {
     uploading.value = false
@@ -212,6 +224,9 @@ async function save() {
       courseNo: form.value.courseNo,
     }
     const saved = await http.post('/question', body)
+    if (removedImages.value.length) {
+      try { await http.post('/file/delete', { urls: removedImages.value }) } catch (e) { /* 文件清理失败不影响题目保存 */ }
+    }
     ElMessage.success('已保存到题库')
     emit('saved', saved)
     visible.value = false
@@ -226,4 +241,6 @@ async function save() {
 .img-list { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
 .img-item { display: flex; flex-direction: column; align-items: center; }
 .hint { font-size: 12px; color: #909399; margin-top: 6px; }
+.image-dropzone { width: 100%; }
+.image-dropzone :deep(.el-upload) { width: 100%; }
 </style>

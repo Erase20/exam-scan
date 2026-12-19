@@ -56,6 +56,9 @@
           <el-button type="warning" plain :disabled="!selection.length" @click="openBatchCourseNo">
             批量设置课号{{ selection.length ? `（${selection.length}）` : '' }}
           </el-button>
+          <el-button type="primary" plain :disabled="selection.length < 2" @click="mergeVisible = true">
+            合并选中{{ selection.length ? `（${selection.length}）` : '' }}
+          </el-button>
           <el-button @click="exportBank(true)" :loading="expLoading">导出选中</el-button>
           <el-button type="primary" plain @click="exportBank(false)" :loading="expLoading">导出全部</el-button>
           <el-button type="danger" plain @click="openClear">清空题库</el-button>
@@ -124,10 +127,11 @@
         <el-table-column prop="createTime" label="入库时间" width="145" sortable="custom">
           <template #default="{ row }">{{ fmtTime(row.createTime) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="380">
+        <el-table-column label="操作" width="460">
           <template #default="{ row }">
             <el-button size="small" type="warning" @click.stop="startEdit(row)">编辑</el-button>
             <el-button size="small" @click.stop="openDetail(row)">详情</el-button>
+            <el-button size="small" type="warning" plain @click.stop="openSplit(row)">拆分</el-button>
             <el-button size="small" type="primary" @click.stop="findSim(row)">相似题</el-button>
             <el-button size="small" plain @click.stop="copyQuestionLink(row)">复制链接</el-button>
             <el-button size="small" type="success" plain @click.stop="openQuestionLink(row)">独立打开</el-button>
@@ -269,6 +273,42 @@
       </template>
     </el-dialog>
 
+    <!-- 合并选中试题：保留第一道，其余内容并入并重定向试卷引用 -->
+    <el-dialog v-model="mergeVisible" title="合并选中试题" width="760px" :close-on-click-modal="false" append-to-body>
+      <el-alert type="warning" :closable="false" show-icon
+                title="将把所选题目合并为一道题：保留第一道，题干/选项/答案/解析/配图合并，分值相加；其余题目从题库移除，其试卷引用自动指向保留题。" />
+      <el-table :data="selection" size="small" style="margin-top:10px" max-height="360px">
+        <el-table-column type="index" label="顺序" width="60" />
+        <el-table-column prop="qNo" label="题号" width="90" />
+        <el-table-column label="题干" min-width="320" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.stem }}</template>
+        </el-table-column>
+        <el-table-column prop="qType" label="题型" width="90">
+          <template #default="{ row }">{{ typeLabel(row.qType) }}</template>
+        </el-table-column>
+        <el-table-column prop="score" label="分值" width="70" />
+        <el-table-column prop="courseNo" label="课号" width="90" />
+      </el-table>
+      <template #footer>
+        <el-button @click="mergeVisible = false">取消</el-button>
+        <el-button type="primary" :loading="mergeLoading" @click="doMerge">确认合并</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 拆分试题：用空行或 --- 分段，每段生成一道题 -->
+    <el-dialog v-model="splitVisible" :title="`拆分试题 #${splitRow?.id || ''}`" width="720px" :close-on-click-modal="false" append-to-body>
+      <el-alert type="info" :closable="false" show-icon
+                title="用空行或单独一行 --- 分隔各小题；答案按行顺序对应，第一段保留原题与试卷引用。" />
+      <div style="margin-top:10px;font-size:13px;color:#606266">题干 / 选项</div>
+      <el-input v-model="splitText" type="textarea" :rows="12" placeholder="每段一道题，用空行或 --- 分隔" />
+      <div style="margin-top:10px;font-size:13px;color:#606266">答案（每行一道，可留空）</div>
+      <el-input v-model="splitAnswers" type="textarea" :rows="3" placeholder="每行对应一段的答案" />
+      <template #footer>
+        <el-button @click="splitVisible = false">取消</el-button>
+        <el-button type="primary" :loading="splitLoading" @click="doSplit">确认拆分</el-button>
+      </template>
+    </el-dialog>
+
     <el-drawer v-model="drawer" :title="editMode ? (isCreate ? '手动新增题目' : '编辑题目') : '题目详情'" size="520px" :close-on-click-modal="false">
       <template v-if="cur">
         <!-- 编辑模式 -->
@@ -352,14 +392,14 @@
               <div v-for="(u, i) in images" :key="u + i" class="img-item">
                 <el-image :src="u" :preview-src-list="images" :initial-index="i" preview-teleported
                           fit="cover" style="width:88px;height:88px;border-radius:4px;border:1px solid #eee" />
-                <el-button type="danger" text size="small" @click="images.splice(i, 1)">移除</el-button>
+                <el-button type="danger" text size="small" @click="removeImage(i)">移除</el-button>
               </div>
             </div>
-            <el-upload :show-file-list="false" :http-request="uploadImage"
-                       accept="image/png,image/jpeg,image/gif,image/bmp">
-              <el-button size="small" :loading="uploadingImg">+ 上传配图</el-button>
+            <el-upload drag multiple :show-file-list="false" :http-request="uploadImage"
+                       accept="image/png,image/jpeg,image/gif,image/bmp" class="image-dropzone">
+              <div>将图片拖到此处，或点击上传（可多选）</div>
             </el-upload>
-            <div class="hint">配图会随题干显示并插入导出的 Word；移除仅取消引用，不删除原文件。</div>
+            <div class="hint">配图会随题干显示并插入导出的 Word；移除后保存会一并删除图片资源（仍被其他题目引用时保留）。</div>
           </el-form-item>
         </el-form>
 
@@ -448,6 +488,10 @@ const subjectOpts = ['数学', '语文', '英语', '物理', '化学', '科学']
 const editMode = ref(false); const saving = ref(false)
 const form = ref({}); const optRows = ref([])
 const images = ref([]); const uploadingImg = ref(false)
+const originalImages = ref([]); const removedImages = ref([])
+const mergeVisible = ref(false); const mergeLoading = ref(false)
+const splitVisible = ref(false); const splitLoading = ref(false)
+const splitRow = ref(null); const splitText = ref(''); const splitAnswers = ref('')
 
 function parseOpts(raw) {
   try {
@@ -484,6 +528,8 @@ function startEdit(row, keepNav = false) {
   form.value = buildForm(cur.value)
   optRows.value = parseOpts(cur.value.options)
   images.value = imgList(cur.value.imagePath)
+  originalImages.value = [...images.value]
+  removedImages.value = []
   editMode.value = true
   drawer.value = true
   simOfCur.value = []
@@ -510,6 +556,13 @@ const choiceKeys = computed(() => {
   return ks.length ? ks : ['A', 'B', 'C', 'D']
 })
 
+function removeImage(i) {
+  const url = images.value.splice(i, 1)[0]
+  if (url && originalImages.value.includes(url) && !removedImages.value.includes(url)) {
+    removedImages.value.push(url)
+  }
+}
+
 async function uploadImage(opt) {
   uploadingImg.value = true
   try {
@@ -517,6 +570,7 @@ async function uploadImage(opt) {
     fd.append('file', opt.file)
     const r = await http.post('/file/upload', fd)
     images.value.push(r.url)
+    removedImages.value = removedImages.value.filter(u => u !== r.url)
     ElMessage.success('配图已上传')
   } finally {
     uploadingImg.value = false
@@ -539,6 +593,10 @@ async function saveEdit() {
       hasImage: images.value.length ? 1 : 0,
     }
     const saved = await http.post('/question', body)
+    if (!creating && removedImages.value.length) {
+      try { await http.post('/file/delete', { urls: removedImages.value }) } catch (e) { /* 文件清理失败不影响题目保存 */ }
+    }
+    removedImages.value = []
     ElMessage.success(creating ? '已新增题目' : '已保存')
     editMode.value = false
     if (creating) {
@@ -834,6 +892,62 @@ async function doBatchCourseNo() {
   }
 }
 
+// ---------- 合并 / 拆分试题 ----------
+async function doMerge() {
+  if (selection.value.length < 2) return
+  mergeLoading.value = true
+  try {
+    const r = await http.post('/question/merge', { ids: selection.value.map(s => s.id) })
+    ElMessage.success(`已合并 ${r.merged} 道题，重定向 ${r.redirected} 处试卷引用`)
+    mergeVisible.value = false
+    selection.value = []
+    await load()
+  } catch (e) {
+    ElMessage.error('合并失败：' + (e?.message || e))
+  } finally {
+    mergeLoading.value = false
+  }
+}
+
+function openSplit(row) {
+  splitRow.value = row
+  const opts = parseOpts(row.options).map(o => `${o.key}. ${o.content}`).join('\n')
+  splitText.value = (row.stem || '') + (opts ? '\n' + opts : '')
+  splitAnswers.value = String(row.answer || '').split(/[；;]\s*/).join('\n')
+  splitVisible.value = true
+}
+
+async function doSplit() {
+  if (!splitRow.value) return
+  const segments = splitText.value.split(/\n\s*-{2,}\s*\n|\n\s*\n/)
+    .map(s => s.trim()).filter(Boolean)
+  if (segments.length < 2) {
+    ElMessage.warning('请用空行或 --- 至少分成两段')
+    return
+  }
+  const answers = splitAnswers.value.split('\n').map(s => s.trim())
+  splitLoading.value = true
+  try {
+    const r = await http.post('/question/split', {
+      id: splitRow.value.id,
+      parts: segments.map((s, i) => ({
+        stem: s,
+        options: '[]',
+        answer: answers[i] || '',
+        analysis: '',
+        imagePath: i === 0 ? splitRow.value.imagePath : '',
+      })),
+    })
+    ElMessage.success(`已拆分为 ${r.count} 道题`)
+    splitVisible.value = false
+    await load()
+  } catch (e) {
+    ElMessage.error('拆分失败：' + (e?.message || e))
+  } finally {
+    splitLoading.value = false
+  }
+}
+
 // ---------- 批量加入试卷 ----------
 const addToPaperDlg = ref(false); const addTarget = ref('exist')
 const addPaperId = ref(null); const paperList = ref([])
@@ -997,6 +1111,8 @@ onMounted(async () => {
 .img-list { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
 .img-item { display: flex; flex-direction: column; align-items: center; }
 .hint { font-size: 12px; color: #909399; margin-top: 6px; }
+.image-dropzone { width: 100%; }
+.image-dropzone :deep(.el-upload) { width: 100%; }
 .nav-pos { margin: 0 10px; font-size: 12px; color: #909399; }
 .preserve-space { white-space: pre-wrap; word-break: break-word; }
 </style>

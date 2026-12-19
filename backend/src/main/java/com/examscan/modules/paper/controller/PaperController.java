@@ -160,6 +160,12 @@ public class PaperController {
         return R.ok(paperService.shuffleItems(id));
     }
 
+    /** 按课号排序：只重排各大题内部小题，大题顺序不变 */
+    @PostMapping("/{id}/sort-by-course-no")
+    public R<Map<String, Object>> sortByCourseNo(@PathVariable Long id) {
+        return R.ok(paperService.sortByCourseNo(id));
+    }
+
     /** 导出试卷备份（ZIP：试卷结构 + 题目全文 + 题图），可重新导入生成新试卷 */
     @GetMapping("/{id}/export/backup")
     public ResponseEntity<?> exportBackup(@PathVariable Long id) {

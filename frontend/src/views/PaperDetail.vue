@@ -22,6 +22,7 @@
       <el-button @click="exportNumbering">导出题号对照表</el-button>
       <el-button type="info" plain @click="exportBackup">导出备份</el-button>
       <el-button type="info" plain @click="shuffleItems" :loading="shuffling">随机排序</el-button>
+      <el-button type="info" plain @click="sortByCourseNo" :loading="sortingByCourse">按课号排序</el-button>
       <el-button type="success" @click="genSheet" :loading="genLoading">生成答题卡</el-button>
       <el-button type="primary" plain @click="openAddPicker">＋ 从题库添加题目</el-button>
     </div>
@@ -179,6 +180,7 @@ import QuestionPickerDialog from '../components/QuestionPickerDialog.vue'
 const route = useRoute()
 const router = useRouter()
 const paper = ref(null); const items = ref([]); const genLoading = ref(false); const shuffling = ref(false)
+const sortingByCourse = ref(false)
 const editVisible = ref(false); const editQuestion = ref(null)
 const pickerVisible = ref(false); const pickerTarget = ref(null)  // null=添加题目，row=替换该题
 // ---------- 试卷预览 ----------
@@ -673,6 +675,15 @@ async function shuffleItems() {
     ElMessage.success(`已随机打乱各大题内的小题顺序${on ? `，${on} 道选择题的选项也已重排` : ''}${n > 0 ? `，${n} 张答题卡已同步重新排版` : ''}`)
     await load()
   } catch (e) { /* 拦截器提示 */ } finally { shuffling.value = false }
+}
+
+async function sortByCourseNo() {
+  sortingByCourse.value = true
+  try {
+    const r = await http.post(`/paper/${paper.value.id}/sort-by-course-no`)
+    ElMessage.success(`已按课号排序各大题内小题，调整 ${r?.changed || 0} 处${r?.sheetsRegenerated ? `，${r.sheetsRegenerated} 张答题卡已同步重排` : ''}`)
+    await load()
+  } catch (e) { /* 拦截器提示 */ } finally { sortingByCourse.value = false }
 }
 
 async function exportNumbering() {
