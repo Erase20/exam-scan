@@ -13,6 +13,11 @@
                    @change="load">
           <el-option v-for="p in paperOptions" :key="p.id" :label="p.title" :value="p.id" />
         </el-select>
+        <el-select v-model="sortMode" style="width:170px" placeholder="排序">
+          <el-option label="默认顺序" value="default" />
+          <el-option label="错题数（多→少）" value="wrongDesc" />
+          <el-option label="错题数（少→多）" value="wrongAsc" />
+        </el-select>
         <el-button type="primary" @click="load">查询</el-button>
         <el-button type="danger" plain :loading="cleaning" @click="cleanMissingPapers">清理失效试卷</el-button>
         <el-upload :show-file-list="false" :auto-upload="false" accept=".xlsx,.xls"
@@ -27,7 +32,8 @@
         </el-button>
       </div>
 
-      <el-table :data="rows" v-loading="loading" size="small" stripe @selection-change="s => (selected = s)">
+      <el-table :data="sortedRows" v-loading="loading" size="small" stripe
+                @selection-change="s => (selected = s)" @sort-change="onWrongSort">
         <el-table-column type="selection" width="42" />
         <el-table-column prop="studentNo" label="考号" width="120" />
         <el-table-column prop="name" label="姓名" width="100">
@@ -48,7 +54,7 @@
             <span v-else style="color:#c0c4cc">未参加考试</span>
           </template>
         </el-table-column>
-        <el-table-column label="错题号" min-width="170">
+        <el-table-column label="错题号" min-width="190" sortable="custom" :sort-orders="['descending', 'ascending', null]">
           <template #default="{ row }">
             <template v-if="row.exams?.length">
               <div v-for="e in row.exams" :key="e.gradeId" class="wrong-line">
@@ -58,6 +64,7 @@
                            @click="openWrongPreview(row, q)">第{{ q.qno }}题</el-link>
                 </template>
                 <span v-else style="color:#67C23A">全对</span>
+                <span class="wrong-count">（{{ e.wrongQnos?.length || 0 }}）</span>
               </div>
             </template>
             <span v-else style="color:#c0c4cc">—</span>
@@ -119,6 +126,24 @@ const classOptions = computed(() => {
   for (const r of rows.value) if (r.className) set.add(r.className)
   return [...set].sort((a, b) => String(a).localeCompare(String(b), 'zh'))
 })
+const sortMode = ref('default')
+function wrongCount(row) {
+  return (row.exams || []).reduce((n, e) => n + (e.wrongQnos?.length || 0), 0)
+}
+const sortedRows = computed(() => {
+  if (sortMode.value === 'default') return rows.value
+  const arr = [...rows.value]
+  arr.sort((a, b) => {
+    const d = wrongCount(a) - wrongCount(b)
+    return sortMode.value === 'wrongDesc' ? -d : d
+  })
+  return arr
+})
+function onWrongSort({ order }) {
+  sortMode.value = order === 'descending' ? 'wrongDesc'
+    : order === 'ascending' ? 'wrongAsc' : 'default'
+}
+
 const editVisible = ref(false); const saving = ref(false); const exporting = ref(false)
 const selected = ref([]); const batchDeleting = ref(false); const cleaning = ref(false)
 const editForm = ref({ id: null, studentNo: '', name: '', className: '', grade: '', gender: '' })
@@ -288,4 +313,5 @@ onMounted(async () => {
 .exam-tag { cursor: pointer; margin-right: 6px; }
 .wrong-line { line-height: 1.8; }
 .wrong-q { margin-right: 8px; font-weight: 600; }
+.wrong-count { color: #909399; font-size: 12px; margin-left: 2px; }
 </style>
