@@ -381,7 +381,8 @@
           <span>客观题 <b>{{ fmt(gdGrade.objectiveScore) }}</b></span>
           <span>主观题 <b>{{ fmt(gdGrade.subjectiveScore) }}</b></span>
           <span>总分 <b class="score-blue">{{ fmt(gdGrade.totalScore) }}</b> / {{ fmt(gdGrade.fullScore) }}</span>
-          <el-switch v-model="gdShowImg" active-text="显示作答截图" style="margin-left:auto" />
+          <el-switch v-model="gdShowAnswer" active-text="显示标准答案" inactive-text="隐藏标准答案"
+                     style="margin-left:auto" title="只控制标准答案显示与否，题干与作答截图始终显示" />
         </div>
         <el-table v-if="gdDetails.length" :data="gdDetails" size="small" border max-height="360"
                   highlight-current-row :row-class-name="gdRowClass"
@@ -403,13 +404,16 @@
               <el-tag size="small" :type="verdictTag(row.verdict)">{{ verdictLabel(row.verdict) }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="标准答案" min-width="120" align="center">
-            <template #default="{ row }">{{ row.standardAnswer || '—' }}</template>
+          <el-table-column label="学生作答" min-width="100" align="center">
+            <template #default="{ row }">{{ row.studentAnswer || '—' }}</template>
+          </el-table-column>
+          <el-table-column label="标准答案" min-width="100" align="center">
+            <template #default="{ row }">{{ gdShowAnswer ? (row.standardAnswer || '—') : '已隐藏' }}</template>
           </el-table-column>
         </el-table>
         <el-empty v-else-if="!gdLoading" description="无逐题明细（旧数据或快速截图模式）" :image-size="60" />
 
-        <div v-if="gdPicked && gdShowImg" class="gd-cell">
+        <div v-if="gdPicked" class="gd-cell">
           <div class="gd-cell-head">
             <span>第 {{ gdPicked.qNo }} 题（{{ gdPicked.sectionName }}）</span>
             <el-button v-if="!isObjective(gdPicked.qType)" size="small" text type="primary"
@@ -422,7 +426,7 @@
             <span v-for="o in gdOpts" :key="o.key">{{ o.key }}．{{ o.content }}</span>
           </div>
           <div v-if="gdPicked.standardAnswer" class="gd-ans" :class="{ big: gdFull }">
-            <b>标准答案：</b>{{ gdPicked.standardAnswer }}
+            <b>标准答案：</b>{{ gdShowAnswer ? gdPicked.standardAnswer : '已隐藏（打开右上角开关显示）' }}
           </div>
           <img class="gd-cell-img" :src="`/api/grading/${gdGradeId}/cell/${gdPicked.paperItemId}`" alt="作答截图">
           <div v-if="gdOcrText !== null && gdOcrFor === gdPicked.paperItemId" class="gd-ocr-text">
@@ -750,7 +754,7 @@ const gdDetail = ref(null)
 const gdGradeId = ref(null)
 const gdDetails = ref([])
 const gdPicked = ref(null)
-const gdShowImg = ref(true)
+const gdShowAnswer = ref(true)
 const gdOcrText = ref(null)
 const gdOcrFor = ref(null)
 const gdOcrLoading = ref(false)
