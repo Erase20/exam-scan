@@ -403,10 +403,7 @@
               <el-tag size="small" :type="verdictTag(row.verdict)">{{ verdictLabel(row.verdict) }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="学生作答" min-width="100" align="center">
-            <template #default="{ row }">{{ row.studentAnswer || '—' }}</template>
-          </el-table-column>
-          <el-table-column label="标准答案" min-width="100" align="center">
+          <el-table-column label="标准答案" min-width="120" align="center">
             <template #default="{ row }">{{ row.standardAnswer || '—' }}</template>
           </el-table-column>
         </el-table>
