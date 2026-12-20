@@ -709,7 +709,7 @@ async function sortByCourseNo() {
 }
 
 function scrollableParent(el) {
-  let node = el
+  let node = el && el.nodeType === 1 ? el : document.documentElement
   while (node && node !== document.documentElement) {
     const st = getComputedStyle(node)
     if (/(auto|scroll)/.test(st.overflowY) && node.scrollHeight > node.clientHeight + 1) return node
