@@ -195,6 +195,9 @@ const dragIdx = ref(null)
 const dragOverSec = ref(null)
 const dragOverIdx = ref(null)
 const reordering = ref(false)
+let autoScrollRaf = 0
+let autoScrollEl = null
+let autoScrollSpeed = 0
 const editVisible = ref(false); const editQuestion = ref(null)
 const pickerVisible = ref(false); const pickerTarget = ref(null)  // null=添加题目，row=替换该题
 // ---------- 试卷预览 ----------
@@ -434,10 +437,15 @@ function onPreviewKey(e) {
 onMounted(() => {
   window.addEventListener('keydown', onPreviewKey)
   document.addEventListener('fullscreenchange', onFsChange)
+  document.addEventListener('dragover', onDocDragOver)
+  document.addEventListener('drop', stopAutoScroll)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onPreviewKey)
   document.removeEventListener('fullscreenchange', onFsChange)
+  document.removeEventListener('dragover', onDocDragOver)
+  document.removeEventListener('drop', stopAutoScroll)
+  stopAutoScroll()
   clearTimeout(nextTimer)
   clearTimeout(answerTimer)
 })
@@ -700,6 +708,49 @@ async function sortByCourseNo() {
   } catch (e) { /* 拦截器提示 */ } finally { sortingByCourse.value = false }
 }
 
+function scrollableParent(el) {
+  let node = el
+  while (node && node !== document.documentElement) {
+    const st = getComputedStyle(node)
+    if (/(auto|scroll)/.test(st.overflowY) && node.scrollHeight > node.clientHeight + 1) return node
+    node = node.parentElement
+  }
+  return document.scrollingElement || document.documentElement
+}
+function stopAutoScroll() {
+  if (autoScrollRaf) cancelAnimationFrame(autoScrollRaf)
+  autoScrollRaf = 0
+  autoScrollSpeed = 0
+  autoScrollEl = null
+}
+function autoScrollStep() {
+  if (!dragItem.value || !autoScrollSpeed || !autoScrollEl) { autoScrollRaf = 0; return }
+  if (autoScrollEl === document.documentElement || autoScrollEl === document.body) {
+    window.scrollBy(0, autoScrollSpeed)
+  } else {
+    autoScrollEl.scrollTop += autoScrollSpeed
+  }
+  autoScrollRaf = requestAnimationFrame(autoScrollStep)
+}
+function updateAutoScroll(e) {
+  if (!dragItem.value) { stopAutoScroll(); return }
+  const edge = 72
+  const max = 22
+  const y = e.clientY
+  let speed = 0
+  if (y < edge) speed = -Math.ceil((edge - y) / edge * max)
+  else if (y > window.innerHeight - edge) speed = Math.ceil((y - (window.innerHeight - edge)) / edge * max)
+  if (!speed) { stopAutoScroll(); return }
+  autoScrollEl = scrollableParent(e.target)
+  autoScrollSpeed = speed
+  if (!autoScrollRaf) autoScrollRaf = requestAnimationFrame(autoScrollStep)
+}
+function onDocDragOver(e) {
+  if (!dragItem.value) return
+  e.preventDefault()
+  updateAutoScroll(e)
+}
+
 function onDragStart(e, row, secNo, idx) {
   if (reordering.value) { e.preventDefault(); return }
   dragItem.value = row
@@ -709,6 +760,7 @@ function onDragStart(e, row, secNo, idx) {
   e.dataTransfer.setData('text/plain', String(row.item.id))
 }
 function onDragOver(e, secNo, idx) {
+  updateAutoScroll(e)
   if (!dragItem.value || String(dragSec.value) !== String(secNo)) return
   e.dataTransfer.dropEffect = 'move'
   dragOverSec.value = String(secNo)
@@ -718,6 +770,7 @@ function onDragLeave() { dragOverSec.value = null; dragOverIdx.value = null }
 function onDragEnd() {
   dragItem.value = null; dragSec.value = null; dragIdx.value = null
   dragOverSec.value = null; dragOverIdx.value = null
+  stopAutoScroll()
 }
 async function onDrop(e, secNo, idx) {
   if (!dragItem.value) return
