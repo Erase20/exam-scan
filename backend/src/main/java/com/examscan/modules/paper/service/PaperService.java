@@ -776,6 +776,60 @@ public class PaperService {
         return out;
     }
 
+    /** 按传入顺序重排同一大题内的小题；大题编号与名称不变 */
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> reorderSectionItems(Long paperId, List<Long> itemIds) {
+        if (itemIds == null || itemIds.size() < 2) {
+            throw new BizException("请至少传入两道题进行排序");
+        }
+        LinkedHashSet<Long> ids = new LinkedHashSet<>(itemIds);
+        if (ids.size() != itemIds.size()) {
+            throw new BizException("题目编号重复，无法排序");
+        }
+        List<PaperItem> picked = itemMapper.selectBatchIds(itemIds);
+        if (picked.size() != itemIds.size()) {
+            throw new BizException("部分题目不存在，无法排序");
+        }
+        Set<Integer> secs = picked.stream().map(PaperItem::getSectionNo).collect(Collectors.toSet());
+        if (secs.size() != 1) {
+            throw new BizException("只能在同一大题内拖动换位");
+        }
+        for (PaperItem it : picked) {
+            if (!paperId.equals(it.getPaperId())) {
+                throw new BizException("题目不属于当前试卷");
+            }
+        }
+        Integer secNo = picked.get(0).getSectionNo();
+        List<PaperItem> all = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
+                .eq(PaperItem::getPaperId, paperId)
+                .eq(PaperItem::getSectionNo, secNo)
+                .orderByAsc(PaperItem::getSortNo));
+        if (all.size() != itemIds.size() || all.stream().anyMatch(it -> !ids.contains(it.getId()))) {
+            throw new BizException("排序数据不完整，请刷新后重试");
+        }
+        Map<Long, PaperItem> byId = new LinkedHashMap<>();
+        for (PaperItem it : all) byId.put(it.getId(), it);
+        int changed = 0;
+        for (int i = 0; i < itemIds.size(); i++) {
+            PaperItem it = byId.get(itemIds.get(i));
+            if (it == null || (it.getSortNo() != null && it.getSortNo() == i + 1)) continue;
+            it.setSortNo(i + 1);
+            itemMapper.updateById(it);
+            changed++;
+        }
+        int sheets = 0;
+        Long cnt = answerSheetMapper.selectCount(new LambdaQueryWrapper<AnswerSheet>()
+                .eq(AnswerSheet::getPaperId, paperId)
+                .eq(AnswerSheet::getDeleted, 0));
+        if (cnt != null && cnt > 0) {
+            sheets = regenerateSheets(paperId);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("changed", changed);
+        out.put("sheetsRegenerated", sheets);
+        return out;
+    }
+
     /** 课号排序：纯数字按数值，其他按字典序，数字在前，空课号排末尾 */
     private static int compareCourseNo(String a, String b) {
         boolean ea = a == null || a.isBlank();

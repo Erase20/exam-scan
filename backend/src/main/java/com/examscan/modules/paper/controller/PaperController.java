@@ -19,6 +19,7 @@ import org.springframework.web.multipart.MultipartFile;
 import java.math.BigDecimal;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -164,6 +165,21 @@ public class PaperController {
     @PostMapping("/{id}/sort-by-course-no")
     public R<Map<String, Object>> sortByCourseNo(@PathVariable Long id) {
         return R.ok(paperService.sortByCourseNo(id));
+    }
+
+    /** 同大题内拖拽换位：按传入 paperItemId 顺序重排，大题不变 */
+    @PostMapping("/{id}/reorder-items")
+    public R<Map<String, Object>> reorderItems(@PathVariable Long id,
+                                               @RequestBody Map<String, Object> body) {
+        List<Long> ids = new ArrayList<>();
+        Object raw = body == null ? null : body.get("itemIds");
+        if (raw instanceof Iterable<?> it) {
+            for (Object o : it) {
+                if (o == null) continue;
+                ids.add(o instanceof Number n ? n.longValue() : Long.valueOf(String.valueOf(o).trim()));
+            }
+        }
+        return R.ok(paperService.reorderSectionItems(id, ids));
     }
 
     /** 导出试卷备份（ZIP：试卷结构 + 题目全文 + 题图），可重新导入生成新试卷 */

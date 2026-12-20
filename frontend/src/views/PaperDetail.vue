@@ -121,8 +121,16 @@
       <h3 style="margin-top:0">{{ items[0].item.sectionName }}
         <span style="color:#909399; font-size:13px">（共 {{ items.length }} 题）</span>
       </h3>
-      <div v-for="(row, idx) in items" :key="row.item.id" class="q-row">
+      <div v-for="(row, idx) in items" :key="row.item.id" class="q-row"
+           :class="{ 'drag-over': dragOverSec === secNo && dragOverIdx === idx }"
+           draggable="true"
+           @dragstart="onDragStart($event, row, secNo, idx)"
+           @dragover.prevent="onDragOver($event, secNo, idx)"
+           @dragleave="onDragLeave"
+           @drop.prevent="onDrop($event, secNo, idx)"
+           @dragend="onDragEnd">
         <div class="q-head">
+          <span class="drag-handle" title="拖动调整同一大题内顺序">⋮⋮</span>
           <el-checkbox v-model="qSel[row.item.id]" style="margin-right:2px" />
           <b>{{ idx + 1 }}.</b>
           <el-tag size="small" style="margin:0 8px">{{ typeLabel(row.item.qType) }}</el-tag>
@@ -181,6 +189,12 @@ const route = useRoute()
 const router = useRouter()
 const paper = ref(null); const items = ref([]); const genLoading = ref(false); const shuffling = ref(false)
 const sortingByCourse = ref(false)
+const dragItem = ref(null)
+const dragSec = ref(null)
+const dragIdx = ref(null)
+const dragOverSec = ref(null)
+const dragOverIdx = ref(null)
+const reordering = ref(false)
 const editVisible = ref(false); const editQuestion = ref(null)
 const pickerVisible = ref(false); const pickerTarget = ref(null)  // null=添加题目，row=替换该题
 // ---------- 试卷预览 ----------
@@ -686,6 +700,50 @@ async function sortByCourseNo() {
   } catch (e) { /* 拦截器提示 */ } finally { sortingByCourse.value = false }
 }
 
+function onDragStart(e, row, secNo, idx) {
+  if (reordering.value) { e.preventDefault(); return }
+  dragItem.value = row
+  dragSec.value = String(secNo)
+  dragIdx.value = idx
+  e.dataTransfer.effectAllowed = 'move'
+  e.dataTransfer.setData('text/plain', String(row.item.id))
+}
+function onDragOver(e, secNo, idx) {
+  if (!dragItem.value || String(dragSec.value) !== String(secNo)) return
+  e.dataTransfer.dropEffect = 'move'
+  dragOverSec.value = String(secNo)
+  dragOverIdx.value = idx
+}
+function onDragLeave() { dragOverSec.value = null; dragOverIdx.value = null }
+function onDragEnd() {
+  dragItem.value = null; dragSec.value = null; dragIdx.value = null
+  dragOverSec.value = null; dragOverIdx.value = null
+}
+async function onDrop(e, secNo, idx) {
+  if (!dragItem.value) return
+  const sameSection = String(dragSec.value) === String(secNo)
+  const from = dragIdx.value
+  const to = idx
+  onDragEnd()
+  if (!sameSection) {
+    ElMessage.warning('只能在同一大题内拖动换位')
+    return
+  }
+  if (from === to) return
+  const group = [...(sections.value[secNo] || [])]
+  if (from < 0 || from >= group.length || to < 0 || to >= group.length) return
+  const [moved] = group.splice(from, 1)
+  group.splice(to, 0, moved)
+  reordering.value = true
+  try {
+    await http.post(`/paper/${paper.value.id}/reorder-items`, {
+      itemIds: group.map(r => r.item.id),
+    })
+    ElMessage.success('已调整题目顺序')
+    await load()
+  } catch (e) { /* 拦截器提示 */ } finally { reordering.value = false }
+}
+
 async function exportNumbering() {
   const resp = await fetch(`/api/paper/${paper.value.id}/export/numbering`)
   if (!resp.ok) {
@@ -732,7 +790,11 @@ onMounted(load)
 </script>
 
 <style scoped>
-.q-row { padding: 10px 0; border-bottom: 1px dashed #eee; }
+.q-row { padding: 10px 0; border-bottom: 1px dashed #eee; cursor: grab; }
+.q-row:active { cursor: grabbing; }
+.q-row.drag-over { background: #ecf5ff; outline: 2px dashed #409eff; outline-offset: -2px; }
+.drag-handle { color: #c0c4cc; font-size: 16px; margin-right: 6px; user-select: none; }
+.drag-handle:hover { color: #409eff; }
 .q-stem { margin: 6px 0 4px; line-height: 1.7; }
 .q-opts { color: #555; font-size: 13px; }
 .q-ans { margin-top: 6px; font-size: 13px; color: #67C23A; }
