@@ -117,6 +117,17 @@
               <el-tag size="small" type="info">{{ g.list.length }} 题</el-tag>
             </div>
             <el-table :data="g.list" size="small">
+              <el-table-column width="46" align="center" label="排序">
+                <template #default="{ row }">
+                  <span class="draft-drag"
+                        :class="{ 'drag-over': dragOverDraftRow === row }"
+                        draggable="true" title="拖动调整试题顺序"
+                        @dragstart="onScanDraftDragStart($event, row)"
+                        @dragover.prevent="onScanDraftDragOver($event, row)"
+                        @drop.prevent="onScanDraftDrop($event, row)"
+                        @dragend="onScanDraftDragEnd">⋮⋮</span>
+                </template>
+              </el-table-column>
               <el-table-column prop="qNo" label="题号" width="70" />
               <el-table-column label="题型" width="100">
                 <template #default="{ row }"><el-tag size="small">{{ typeLabel(row.qType) }}</el-tag></template>
@@ -235,8 +246,11 @@ const docs = ref([]); const ocrOk = ref(false)
 const imported = ref(false); const confirmLoading = ref(false)
 const draftEditVisible = ref(false); const draftTarget = ref(null)
 const splitVisible = ref(false); const splitTarget = ref(null); const splitText = ref('')
+const dragDraftRow = ref(null)
+const dragOverDraftRow = ref(null)
 const questions = computed(() => result.value?.questions || [])
-/** 按题型大类（一、填空题 / 二、判断题 …）分组，组内按题号排序 */
+const draftSeq = q => Number.isFinite(Number(q.seq)) ? Number(q.seq) : (parseInt(q.qNo) || 0)
+/** 按题型大类（一、填空题 / 二、判断题 …）分组，组内按入库顺序排序 */
 const groupedQuestions = computed(() => {
   const groups = new Map()
   for (const q of questions.value) {
@@ -250,7 +264,7 @@ const groupedQuestions = computed(() => {
   }
   return [...groups.values()].map(g => ({
     ...g,
-    list: [...g.list].sort((a, b) => (parseInt(a.qNo) || 0) - (parseInt(b.qNo) || 0)),
+    list: [...g.list].sort((a, b) => draftSeq(a) - draftSeq(b)),
   }))
 })
 const blocks = computed(() => {
@@ -683,6 +697,35 @@ function removeDraft(row) {
   markDraftChanged()
 }
 
+function onScanDraftDragStart(e, row) {
+  dragDraftRow.value = row
+  e.dataTransfer.effectAllowed = 'move'
+  e.dataTransfer.setData('text/plain', row.qNo || '')
+}
+function onScanDraftDragOver(e, row) {
+  if (!dragDraftRow.value) return
+  e.dataTransfer.dropEffect = 'move'
+  dragOverDraftRow.value = row
+}
+function onScanDraftDragEnd() {
+  dragDraftRow.value = null
+  dragOverDraftRow.value = null
+}
+function onScanDraftDrop(e, row) {
+  const src = dragDraftRow.value
+  onScanDraftDragEnd()
+  if (!src || src === row) return
+  const list = draftList()
+  const from = list.indexOf(src)
+  const to = list.indexOf(row)
+  if (from < 0 || to < 0) return
+  const [moved] = list.splice(from, 1)
+  list.splice(to, 0, moved)
+  list.forEach((q, i) => { q.seq = i + 1 })
+  markDraftChanged()
+  ElMessage.success('已调整试题顺序')
+}
+
 function mergeDraft(row) {
   const list = draftList()
   const i = list.indexOf(row)
@@ -867,6 +910,10 @@ function boxStyle(b) {
 .fulltext { white-space: pre-wrap; font-size: 13px; line-height: 1.7; }
 .shot-canvas { width: 100%; display: block; cursor: crosshair; }
 .se-empty { color: #909399; font-size: 13px; padding: 12px; }
+.draft-drag { display: inline-block; cursor: grab; color: #c0c4cc; font-size: 16px; user-select: none; }
+.draft-drag:hover { color: #409eff; }
+.draft-drag:active { cursor: grabbing; }
+.draft-drag.drag-over { color: #409eff; background: #ecf5ff; border-radius: 4px; }
 .qgroup { margin-bottom: 16px; }
 .qgroup-title { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600; color: #303133; margin-bottom: 6px; }
 .qgroup-no { color: #409eff; }
