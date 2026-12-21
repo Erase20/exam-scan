@@ -13,8 +13,10 @@
                    @change="load">
           <el-option v-for="p in paperOptions" :key="p.id" :label="p.title" :value="p.id" />
         </el-select>
-        <el-select v-model="sortMode" style="width:170px" placeholder="排序">
+        <el-select v-model="sortMode" style="width:190px" placeholder="排序">
           <el-option label="默认顺序" value="default" />
+          <el-option label="成绩（高→低）" value="scoreDesc" />
+          <el-option label="成绩（低→高）" value="scoreAsc" />
           <el-option label="错题数（多→少）" value="wrongDesc" />
           <el-option label="错题数（少→多）" value="wrongAsc" />
         </el-select>
@@ -33,7 +35,7 @@
       </div>
 
       <el-table :data="sortedRows" v-loading="loading" size="small" stripe
-                @selection-change="s => (selected = s)" @sort-change="onWrongSort">
+                @selection-change="s => (selected = s)" @sort-change="onSortChange">
         <el-table-column type="selection" width="42" />
         <el-table-column prop="studentNo" label="考号" width="120" />
         <el-table-column prop="name" label="姓名" width="100">
@@ -54,14 +56,29 @@
             <span v-else style="color:#c0c4cc">未参加考试</span>
           </template>
         </el-table-column>
-        <el-table-column label="错题号" min-width="190" sortable="custom" :sort-orders="['descending', 'ascending', null]">
+        <el-table-column label="成绩" min-width="130" sortable="custom" :sort-orders="['descending', 'ascending', null]">
+          <template #default="{ row }">
+            <template v-if="row.exams?.length">
+              <div v-for="e in row.exams" :key="e.gradeId" class="score-line">
+                <b>{{ fmtScore(e.totalScore) }}</b>
+                <span v-if="e.fullScore" class="score-full"> / {{ fmtScore(e.fullScore) }}</span>
+              </div>
+              <div v-if="row.exams.length > 1" class="score-total">合计 {{ fmtScore(scoreOf(row)) }}</div>
+            </template>
+            <span v-else style="color:#c0c4cc">—</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="错题号" min-width="220" sortable="custom" :sort-orders="['descending', 'ascending', null]">
           <template #default="{ row }">
             <template v-if="row.exams?.length">
               <div v-for="e in row.exams" :key="e.gradeId" class="wrong-line">
                 <template v-if="e.wrongQnos?.length">
-                  <el-link v-for="q in e.wrongQnos" :key="`${q.gradeId}-${q.qno}-${q.questionId}`"
-                           type="danger" :underline="false" class="wrong-q"
-                           @click="openWrongPreview(row, q)">第{{ q.qno }}题</el-link>
+                  <div v-for="g in wrongGroups(e)" :key="g.key" class="wrong-group">
+                    <span class="wrong-sec">{{ g.sectionNo ? cnNum(g.sectionNo) + '、' + (g.sectionName || '大题') : '其他' }}：</span>
+                    <el-link v-for="q in g.items" :key="`${q.gradeId}-${q.paperItemId}-${q.qno}`"
+                             type="danger" :underline="false" class="wrong-q"
+                             @click="openWrongPreview(row, q)">第{{ q.qno }}题</el-link>
+                  </div>
                 </template>
                 <span v-else style="color:#67C23A">全对</span>
                 <span class="wrong-count">（{{ e.wrongQnos?.length || 0 }}）</span>
@@ -130,18 +147,55 @@ const sortMode = ref('default')
 function wrongCount(row) {
   return (row.exams || []).reduce((n, e) => n + (e.wrongQnos?.length || 0), 0)
 }
+function fmtScore(v) {
+  if (v == null || v === '') return '—'
+  const n = Number(v)
+  return Number.isFinite(n) ? String(Math.round(n * 100) / 100) : String(v)
+}
+function scoreOf(row) {
+  const vals = (row.exams || [])
+    .filter(e => e.totalScore != null && e.totalScore !== '')
+    .map(e => Number(e.totalScore))
+    .filter(Number.isFinite)
+  return vals.length ? vals.reduce((a, b) => a + b, 0) : null
+}
+function cnNum(n) {
+  const cn = ['零', '一', '二', '三', '四', '五', '六', '七', '八', '九', '十']
+  return cn[n] || String(n)
+}
+function wrongGroups(exam) {
+  const m = new Map()
+  for (const q of exam.wrongQnos || []) {
+    const key = `${q.sectionNo ?? ''}-${q.sectionName || ''}`
+    if (!m.has(key)) m.set(key, { key, sectionNo: q.sectionNo, sectionName: q.sectionName, items: [] })
+    m.get(key).items.push(q)
+  }
+  return [...m.values()].sort((a, b) => (Number(a.sectionNo) || 0) - (Number(b.sectionNo) || 0))
+}
 const sortedRows = computed(() => {
   if (sortMode.value === 'default') return rows.value
   const arr = [...rows.value]
   arr.sort((a, b) => {
+    if (sortMode.value === 'scoreDesc' || sortMode.value === 'scoreAsc') {
+      const sa = scoreOf(a), sb = scoreOf(b)
+      if (sa === null && sb === null) return 0
+      if (sa === null) return 1
+      if (sb === null) return -1
+      return sortMode.value === 'scoreDesc' ? sb - sa : sa - sb
+    }
     const d = wrongCount(a) - wrongCount(b)
     return sortMode.value === 'wrongDesc' ? -d : d
   })
   return arr
 })
-function onWrongSort({ order }) {
-  sortMode.value = order === 'descending' ? 'wrongDesc'
-    : order === 'ascending' ? 'wrongAsc' : 'default'
+function onSortChange({ prop, order }) {
+  if (prop === 'score') {
+    sortMode.value = order === 'descending' ? 'scoreDesc'
+      : order === 'ascending' ? 'scoreAsc' : 'default'
+  } else {
+    sortMode.value = order === 'descending' ? 'wrongDesc'
+      : order === 'ascending' ? 'wrongAsc' : 'default'
+  }
 }
 
 const editVisible = ref(false); const saving = ref(false); const exporting = ref(false)
@@ -312,6 +366,11 @@ onMounted(async () => {
 .toolbar { display: flex; gap: 10px; align-items: center; margin-bottom: 14px; flex-wrap: wrap; }
 .exam-tag { cursor: pointer; margin-right: 6px; }
 .wrong-line { line-height: 1.8; }
+.wrong-group { margin-bottom: 2px; }
+.wrong-sec { color: #606266; font-size: 12px; font-weight: 600; margin-right: 4px; }
 .wrong-q { margin-right: 8px; font-weight: 600; }
+.score-line { line-height: 1.8; }
+.score-full, .score-total { color: #909399; font-size: 12px; }
+.score-total { border-top: 1px dashed #eee; margin-top: 2px; }
 .wrong-count { color: #909399; font-size: 12px; margin-left: 2px; }
 </style>

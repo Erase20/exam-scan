@@ -132,6 +132,7 @@ public class StudentService {
                 e.put("paperTitle", p == null ? "试卷 " + gs.getPaperId() : p.getTitle());
                 e.put("gradeId", gs.getId());
                 e.put("totalScore", gs.getTotalScore());
+                e.put("fullScore", gs.getFullScore());
                 e.put("wrongQnos", wrongQnos(gs, paperMap));
                 exams.add(e);
             }
@@ -160,8 +161,9 @@ public class StudentService {
         if (gs.getDetailJson() == null || gs.getDetailJson().isBlank() || gs.getPaperId() == null) {
             return List.of();
         }
-        // paper_item 题号映射（大题内序号）
+        // paper_item 题号映射（大题内序号）与大题信息
         Map<Long, String> itemNo = new HashMap<>();
+        Map<Long, PaperItem> itemMap = new HashMap<>();
         List<PaperItem> items = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
                 .eq(PaperItem::getPaperId, gs.getPaperId())
                 .orderByAsc(PaperItem::getSectionNo)
@@ -174,6 +176,7 @@ public class StudentService {
                 no = 1;
             }
             itemNo.put(it.getId(), String.valueOf(no));
+            itemMap.put(it.getId(), it);
             no++;
         }
         List<Map<String, Object>> wrong = new ArrayList<>();
@@ -191,8 +194,12 @@ public class StudentService {
                 BigDecimal full = toBd(d.get("score"));
                 if (got != null && full != null && got.compareTo(full) < 0) {
                     Long itemId = Long.valueOf(String.valueOf(idv));
+                    PaperItem pi = itemMap.get(itemId);
                     Map<String, Object> w = new LinkedHashMap<>();
                     w.put("qno", itemNo.getOrDefault(itemId, String.valueOf(itemId)));
+                    w.put("sectionNo", pi == null ? null : pi.getSectionNo());
+                    w.put("sectionName", pi == null ? "" : pi.getSectionName());
+                    w.put("sortNo", pi == null ? 0 : pi.getSortNo());
                     w.put("questionId", d.get("questionId"));
                     w.put("paperItemId", itemId);
                     w.put("gradeId", gs.getId());
@@ -203,6 +210,15 @@ public class StudentService {
         } catch (Exception e) {
             log.warn("解析错题明细失败 gradeId={}: {}", gs.getId(), e.getMessage());
         }
+        wrong.sort((a, b) -> {
+            int sa = a.get("sectionNo") == null ? Integer.MAX_VALUE : ((Number) a.get("sectionNo")).intValue();
+            int sb = b.get("sectionNo") == null ? Integer.MAX_VALUE : ((Number) b.get("sectionNo")).intValue();
+            int c = Integer.compare(sa, sb);
+            if (c != 0) return c;
+            int xa = a.get("sortNo") == null ? 0 : ((Number) a.get("sortNo")).intValue();
+            int xb = b.get("sortNo") == null ? 0 : ((Number) b.get("sortNo")).intValue();
+            return Integer.compare(xa, xb);
+        });
         return wrong;
     }
 
