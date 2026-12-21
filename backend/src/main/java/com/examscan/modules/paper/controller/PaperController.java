@@ -161,6 +161,16 @@ public class PaperController {
         return R.ok(paperService.shuffleItems(id));
     }
 
+    /** 前后调换大题位置：小题跟随，答题卡同步重排 */
+    @PostMapping("/{id}/section-move")
+    public R<Map<String, Object>> moveSection(@PathVariable Long id,
+                                              @RequestBody Map<String, Object> body) {
+        Integer sectionNo = body == null || body.get("sectionNo") == null
+                ? null : Integer.valueOf(String.valueOf(body.get("sectionNo")));
+        String direction = body == null ? null : String.valueOf(body.get("direction") == null ? "" : body.get("direction"));
+        return R.ok(paperService.moveSection(id, sectionNo, direction));
+    }
+
     /** 按课号排序：只重排各大题内部小题，大题顺序不变 */
     @PostMapping("/{id}/sort-by-course-no")
     public R<Map<String, Object>> sortByCourseNo(@PathVariable Long id) {

@@ -117,9 +117,14 @@
       <el-button size="small" text @click="qSel = {}">清空选择</el-button>
       <span style="font-size:12px;color:#909399">勾选题目可组成新试卷，或从本卷删除（题库不受影响）</span>
     </div>
-    <div v-for="(items, secNo) in sections" :key="secNo" class="page-card">
+    <div v-for="(items, secNo, secIdx) in sections" :key="secNo" class="page-card">
       <h3 style="margin-top:0">{{ items[0].item.sectionName }}
         <span style="color:#909399; font-size:13px">（共 {{ items.length }} 题）</span>
+        <el-button size="small" text type="primary" style="margin-left:12px"
+                   :disabled="secIdx === 0" @click="moveSection(secNo, 'up')">↑ 上移大题</el-button>
+        <el-button size="small" text type="primary"
+                   :disabled="secIdx === Object.keys(sections).length - 1"
+                   @click="moveSection(secNo, 'down')">↓ 下移大题</el-button>
       </h3>
       <div v-for="(row, idx) in items" :key="row.item.id" class="q-row"
            :class="{ 'drag-over': dragOverSec === secNo && dragOverIdx === idx }"
@@ -697,6 +702,16 @@ async function shuffleItems() {
     ElMessage.success(`已随机打乱各大题内的小题顺序${on ? `，${on} 道选择题的选项也已重排` : ''}${n > 0 ? `，${n} 张答题卡已同步重新排版` : ''}`)
     await load()
   } catch (e) { /* 拦截器提示 */ } finally { shuffling.value = false }
+}
+
+async function moveSection(secNo, direction) {
+  try {
+    const r = await http.post(`/paper/${paper.value.id}/section-move`, {
+      sectionNo: Number(secNo), direction,
+    })
+    ElMessage.success(`已${direction === 'up' ? '前移' : '后移'}大题${r?.sheetsRegenerated ? `，${r.sheetsRegenerated} 张答题卡已同步重排` : ''}`)
+    await load()
+  } catch (e) { /* 拦截器提示 */ }
 }
 
 async function sortByCourseNo() {

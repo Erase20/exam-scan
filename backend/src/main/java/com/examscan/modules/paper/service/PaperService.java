@@ -776,6 +776,56 @@ public class PaperService {
         return out;
     }
 
+    /** 前后调换两个大题：重映射 sectionNo，小题跟随，大题内小题顺序不变 */
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> moveSection(Long paperId, Integer sectionNo, String direction) {
+        List<PaperItem> items = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
+                .eq(PaperItem::getPaperId, paperId)
+                .orderByAsc(PaperItem::getSectionNo)
+                .orderByAsc(PaperItem::getSortNo));
+        if (items.isEmpty()) {
+            throw new BizException("试卷还没有题目");
+        }
+        List<Integer> secs = new ArrayList<>();
+        for (PaperItem it : items) {
+            if (!secs.contains(it.getSectionNo())) secs.add(it.getSectionNo());
+        }
+        int idx = secs.indexOf(sectionNo);
+        if (idx < 0) {
+            throw new BizException("大题不存在");
+        }
+        int target = "up".equalsIgnoreCase(direction) ? idx - 1 : "down".equalsIgnoreCase(direction) ? idx + 1 : -1;
+        if (target < 0 || target >= secs.size()) {
+            Map<String, Object> noop = new LinkedHashMap<>();
+            noop.put("changed", 0);
+            noop.put("sheetsRegenerated", 0);
+            return noop;
+        }
+        Collections.swap(secs, idx, target);
+        Map<Integer, Integer> remap = new LinkedHashMap<>();
+        for (int i = 0; i < secs.size(); i++) remap.put(secs.get(i), i + 1);
+        int changed = 0;
+        for (PaperItem it : items) {
+            Integer next = remap.get(it.getSectionNo());
+            if (next != null && !Objects.equals(it.getSectionNo(), next)) {
+                it.setSectionNo(next);
+                itemMapper.updateById(it);
+                changed++;
+            }
+        }
+        int sheets = 0;
+        Long cnt = answerSheetMapper.selectCount(new LambdaQueryWrapper<AnswerSheet>()
+                .eq(AnswerSheet::getPaperId, paperId)
+                .eq(AnswerSheet::getDeleted, 0));
+        if (cnt != null && cnt > 0) {
+            sheets = regenerateSheets(paperId);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("changed", changed);
+        out.put("sheetsRegenerated", sheets);
+        return out;
+    }
+
     /** 按传入顺序重排同一大题内的小题；大题编号与名称不变 */
     @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> reorderSectionItems(Long paperId, List<Long> itemIds) {
