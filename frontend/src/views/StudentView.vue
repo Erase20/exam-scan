@@ -56,7 +56,7 @@
             <span v-else style="color:#c0c4cc">未参加考试</span>
           </template>
         </el-table-column>
-        <el-table-column label="成绩" min-width="130" sortable="custom" :sort-orders="['descending', 'ascending', null]">
+        <el-table-column prop="score" label="成绩" min-width="130" sortable="custom" :sort-orders="['descending', 'ascending', null]">
           <template #default="{ row }">
             <template v-if="row.exams?.length">
               <div v-for="e in row.exams" :key="e.gradeId" class="score-line">
