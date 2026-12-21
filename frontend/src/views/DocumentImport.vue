@@ -81,6 +81,16 @@
       </div>
 
       <el-table :data="drafts" border max-height="520" size="small">
+        <el-table-column width="46" align="center" label="排序">
+          <template #default="{ row, $index }">
+            <span class="draft-drag" :class="{ disabled: confirmed, 'drag-over': dragOverDraftIdx === $index }" :draggable="!confirmed"
+                  title="拖动调整未入库试题顺序"
+                  @dragstart="onDraftDragStart($event, row, $index)"
+                  @dragover.prevent="onDraftDragOver($event, row, $index)"
+                  @drop.prevent="onDraftDrop($event, row, $index)"
+                  @dragend="onDraftDragEnd">⋮⋮</span>
+          </template>
+        </el-table-column>
         <el-table-column type="index" label="#" width="50" />
         <el-table-column label="题号" width="90">
           <template #default="{ row }">
@@ -188,6 +198,8 @@ const editTarget = ref(null)
 const splitVisible = ref(false)
 const splitTarget = ref(null)
 const splitText = ref('')
+const dragDraftIdx = ref(null)
+const dragOverDraftIdx = ref(null)
 
 const imgList = p => (p || '').split(',').map(s => s.trim()).filter(Boolean)
 
@@ -272,6 +284,34 @@ function moveDraft(row, delta) {
   if (i < 0 || j < 0 || j >= drafts.value.length) return
   const item = drafts.value.splice(i, 1)[0]
   drafts.value.splice(j, 0, item)
+}
+
+function onDraftDragStart(e, row, idx) {
+  if (confirmed.value) { e.preventDefault(); return }
+  dragDraftIdx.value = idx
+  e.dataTransfer.effectAllowed = 'move'
+  e.dataTransfer.setData('text/plain', String(idx))
+}
+function onDraftDragOver(e, row, idx) {
+  if (dragDraftIdx.value === null) return
+  e.dataTransfer.dropEffect = 'move'
+  dragOverDraftIdx.value = idx
+}
+function onDraftDragEnd() {
+  dragDraftIdx.value = null
+  dragOverDraftIdx.value = null
+}
+function onDraftDrop(e, row, idx) {
+  if (dragDraftIdx.value === null) return
+  const from = dragDraftIdx.value
+  onDraftDragEnd()
+  if (from === idx) return
+  const list = [...drafts.value]
+  if (from < 0 || from >= list.length || idx < 0 || idx >= list.length) return
+  const [moved] = list.splice(from, 1)
+  list.splice(idx, 0, moved)
+  drafts.value = list
+  ElMessage.success('已调整未入库试题顺序')
 }
 
 /** 已入库的行直接保存课号；未入库的草稿随确认入库一起写入 */
@@ -414,6 +454,11 @@ async function confirmImport() {
   font-size: 12px;
   color: #909399;
 }
+.draft-drag { display: inline-block; cursor: grab; color: #c0c4cc; font-size: 16px; user-select: none; }
+.draft-drag:hover { color: #409eff; }
+.draft-drag:active { cursor: grabbing; }
+.draft-drag.drag-over { color: #409eff; background: #ecf5ff; border-radius: 4px; }
+.draft-drag.disabled { color: #dcdfe6; cursor: not-allowed; }
 .draft-toolbar {
   display: flex;
   align-items: center;
