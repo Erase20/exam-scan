@@ -45,9 +45,7 @@
             <el-button size="small" type="success" @click="openAnswers(row)">设置答案</el-button>
             <el-button size="small" @click="printSheet(row)">打印</el-button>
             <el-button size="small" type="primary" plain @click="downloadPdf(row)">下载PDF</el-button>
-            <el-popconfirm title="删除该答题卡？" @confirm="del(row.id)">
-              <template #reference><el-button size="small" type="danger">删除</el-button></template>
-            </el-popconfirm>
+            <el-button size="small" type="danger" @click="del(row.id)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
