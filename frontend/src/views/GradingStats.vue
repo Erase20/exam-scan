@@ -11,7 +11,7 @@
     <div class="page-card">
       <el-form inline>
         <el-form-item label="本场考试">
-          <el-select v-model="paperId" style="width:280px" placeholder="选择试卷" @change="load">
+          <el-select v-model="paperId" style="width:280px" placeholder="选择已生成答题卡的试卷" @change="load">
             <el-option v-for="p in papers" :key="p.id"
                        :label="`${p.title}（${fmt(p.totalScore)} 分）`" :value="p.id" />
           </el-select>
@@ -857,12 +857,25 @@ function goGrading() {
   router.push({ path: '/grading', query: paperId.value ? { paperId: paperId.value } : {} })
 }
 
+/** 试卷下拉与「答题卡」页保持一致：只列已生成答题卡的试卷 */
+async function loadPapers() {
+  const [all, sheets] = await Promise.all([
+    http.get('/paper/list').catch(() => []),
+    http.get('/answer-sheet/list?size=1000').catch(() => ({ records: [] })),
+  ])
+  const ids = new Set((sheets?.records || []).map(s => String(s.paperId)))
+  papers.value = (all || []).filter(p => ids.has(String(p.id)))
+}
+
 onMounted(async () => {
-  papers.value = await http.get('/paper/list').catch(() => [])
+  await loadPapers()
   if (!paperId.value) {
     // 默认定位到最近有阅卷记录的试卷；没有成绩时退回到第一份试卷
     const recent = await http.get('/grading/list').catch(() => [])
-    paperId.value = recent.find(r => r.paperId)?.paperId || papers.value[0]?.id || null
+    const recentId = recent.find(r => r.paperId && papers.value.some(p => String(p.id) === String(r.paperId)))?.paperId
+    paperId.value = recentId || papers.value[0]?.id || null
+  } else if (!papers.value.some(p => String(p.id) === String(paperId.value))) {
+    paperId.value = papers.value[0]?.id || null
   }
   // 从考生管理「错题号」链接跳转过来：带 gradeId 时直接打开该生答卷详情并定位到该题
   if (route.query.gradeId) {
