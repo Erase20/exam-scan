@@ -389,7 +389,9 @@ public class GradingService {
                     throw new BizException("合并阅卷结果失败：" + e.getMessage());
                 }
                 try {
-                    cropAnswerCells(pageLayout, norm, existing, details, useOcr);
+                    // 传入合并后的全部明细：cropAnswerCells 会把 cellCrop/OCR 结果写回 detailJson，
+                    // 只传本页明细会覆盖掉之前页的明细（多页合并必须保存 prev）
+                    cropAnswerCells(pageLayout, norm, existing, prev, useOcr);
                 } catch (Exception ignored) {
                 }
                 // 姓名/班级/学号信息区每页都有：首页保存选区截图；
