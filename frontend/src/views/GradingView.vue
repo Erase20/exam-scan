@@ -4,9 +4,10 @@
     <div class="page-card">
       <el-form inline>
         <el-form-item label="选择试卷">
-          <el-select v-model="paperId" style="width:260px" placeholder="选择已组好的试卷">
-            <el-option v-for="p in papers" :key="p.id" :label="`${p.title}（${p.totalScore}分）`" :value="p.id" />
-          </el-select>
+        <el-select v-model="paperId" style="width:260px" placeholder="选择已生成答题卡的试卷">
+          <el-option v-for="p in papers" :key="p.id" :label="`${p.title}（${p.totalScore}分）`" :value="p.id" />
+        </el-select>
+        <span style="margin-left:8px;font-size:12px;color:#909399">仅显示已生成答题卡的试卷，与「答题卡」页一致</span>
         </el-form-item>
         <el-form-item label="阅卷模式">
           <el-select v-model="gradeMode" style="width:190px" @change="saveGradeMode">
@@ -1346,8 +1347,21 @@ async function exportImages() {
 
 let recTimer = null
 
+/** 试卷下拉与「答题卡」页保持一致：只列已生成答题卡的试卷 */
+async function loadPapers() {
+  const [all, sheets] = await Promise.all([
+    http.get('/paper/list').catch(() => []),
+    http.get('/answer-sheet/list?size=1000').catch(() => ({ records: [] })),
+  ])
+  const ids = new Set((sheets?.records || []).map(s => String(s.paperId)))
+  papers.value = (all || []).filter(p => ids.has(String(p.id)))
+  if (paperId.value && !papers.value.some(p => String(p.id) === String(paperId.value))) {
+    paperId.value = null
+  }
+}
+
 onMounted(async () => {
-  papers.value = await http.get('/paper/list').catch(() => [])
+  await loadPapers()
   if (route.query.paperId) paperId.value = Number(route.query.paperId)
   loadRecords()
   window.addEventListener('resize', onNarrowResize)
