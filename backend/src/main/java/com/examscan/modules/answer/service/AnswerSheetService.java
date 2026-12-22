@@ -544,14 +544,17 @@ public class AnswerSheetService {
         return s;
     }
 
+    @Transactional(rollbackFor = Exception.class)
     public void delete(Long id) {
+        gradingService.deleteBySheetIds(List.of(id));
         sheetMapper.deleteById(id);
     }
 
     /**
      * 批量删除答题卡（逻辑删除，可从备份恢复），返回实际删除条数。
-     * 与单个删除一致：仅删记录，答题卡图片文件保留。
+     * 与单个删除一致：一并删除关联阅卷记录，答题卡模板图片文件保留。
      */
+    @Transactional(rollbackFor = Exception.class)
     public int batchDelete(List<Long> ids) {
         if (ids == null || ids.isEmpty()) {
             throw new BizException("请先勾选要删除的答题卡");
@@ -560,9 +563,15 @@ public class AnswerSheetService {
         if (distinct.isEmpty()) {
             throw new BizException("请先勾选要删除的答题卡");
         }
+        gradingService.deleteBySheetIds(distinct);
         int n = sheetMapper.deleteByIds(distinct);
         log.info("批量删除答题卡: 请求 {} 张，实际删除 {} 张，ids={}", distinct.size(), n, distinct);
         return n;
+    }
+
+    /** 统计待删除答题卡关联的阅卷记录数（删除前警告用） */
+    public int countGrades(List<Long> ids) {
+        return gradingService.countBySheetIds(ids);
     }
 
     /** 答题卡答案清单：按卷内顺序返回题目与题库当前答案，供快速设置 */

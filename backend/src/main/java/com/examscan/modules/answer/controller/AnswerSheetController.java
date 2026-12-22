@@ -132,4 +132,10 @@ public class AnswerSheetController {
     public R<Integer> batchDelete(@RequestBody List<Long> ids) {
         return R.ok(service.batchDelete(ids));
     }
+
+    /** 待删除答题卡关联的阅卷记录数（删除前警告用） */
+    @PostMapping("/grade-count")
+    public R<Integer> gradeCount(@RequestBody List<Long> ids) {
+        return R.ok(service.countGrades(ids));
+    }
 }

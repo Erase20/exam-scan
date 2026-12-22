@@ -246,6 +246,15 @@ public class GradeTaskService {
         out.put("studentName", infoValue(job, job.studentName, "studentName"));
         out.put("className", infoValue(job, job.className, "className"));
         out.put("submitTime", job.submitTime);
+        if (job.result != null) {
+            out.put("pageCount", job.result.get("pageCount"));
+            out.put("pageIndex", job.result.get("pageIndex"));
+            out.put("pages", job.result.get("pages"));
+            out.put("scannedPages", job.result.get("scannedPages"));
+            out.put("nextPageIndex", job.result.get("nextPageIndex"));
+            out.put("needNextPage", job.result.get("needNextPage"));
+            out.put("sectionScores", job.result.get("sectionScores"));
+        }
         if ("FAILED".equals(job.status)) out.put("error", job.error);
         return out;
     }

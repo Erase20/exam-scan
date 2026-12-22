@@ -116,6 +116,47 @@
         </el-descriptions-item>
       </el-descriptions>
 
+      <!-- 多页答题卡：提示扫描下一页，直到该生所有页收齐 -->
+      <el-alert v-if="result.needNextPage" type="warning" :closable="false" show-icon style="margin-top:10px"
+                :title="`已扫描第 ${(result.pageIndex ?? 0) + 1} 页 / 共 ${result.pageCount} 页，请继续扫描该生第 ${(result.nextPageIndex ?? 0) + 1} 页`">
+        <template #default>
+          <div style="display:flex;gap:10px;align-items:center;margin-top:6px;flex-wrap:wrap">
+            <el-upload :show-file-list="false" :auto-upload="false" :on-change="onNextPageFile">
+              <el-button size="small" type="warning" :loading="grading">
+                选择第 {{ (result.nextPageIndex ?? 0) + 1 }} 页扫描件继续
+              </el-button>
+            </el-upload>
+            <span style="font-size:12px;color:#909399">
+              将自动合并到当前阅卷记录 #{{ result.gradeId }}（{{ result.studentName || '待确认' }} {{ result.studentNo || '' }}）
+            </span>
+          </div>
+        </template>
+      </el-alert>
+      <el-alert v-else-if="result.pageCount > 1" type="success" :closable="false" show-icon style="margin-top:10px"
+                :title="`该生 ${result.pageCount} 页答题卡已全部扫描完成`" />
+
+      <!-- 多页答题卡：逐页导航查看原图与各大题得分 -->
+      <div v-if="result.pages?.length > 1" class="page-nav">
+        <div class="page-nav-head">
+          <b>多页答题卡（共 {{ result.pageCount }} 页，已收 {{ result.pages.length }} 页）</b>
+          <span style="font-size:12px;color:#909399">点击任意页原图查看对错标记与各大题得分</span>
+        </div>
+        <div class="page-nav-list">
+          <div v-for="p in result.pages" :key="p.pageIndex" class="page-nav-item"
+               :class="{ active: resultPageIdx === p.pageIndex }">
+            <el-image :src="p.image" fit="contain" class="page-nav-thumb"
+                      @click="openMarkById(result.gradeId, p.pageIndex)" />
+            <span>第 {{ p.pageIndex + 1 }} 页</span>
+          </div>
+        </div>
+        <div v-if="currentResultPage" class="page-nav-scores">
+          <span>第 {{ resultPageIdx + 1 }} 页各大题得分：</span>
+          <el-tag v-for="s in currentResultPage.sectionScores" :key="s.sectionName" size="small" style="margin-right:6px">
+            {{ s.sectionName }} {{ s.gotScore }}/{{ s.score }}
+          </el-tag>
+        </div>
+      </div>
+
       <!-- 回车跳到下一题时短暂显示下一题作答情况：OCR 识别学生答案 + 完整作答区截图 -->
       <div v-if="nextHint" class="next-hint" :style="hintStyle">
         <div class="hint-head">
@@ -314,10 +355,19 @@
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="原图" width="70">
+        <el-table-column label="原图" width="90">
           <template #default="{ row }">
-            <el-tooltip v-if="row.imagePath" content="点击查看答题卡原图（含对错标记）" placement="top">
-              <el-image v-if="row.imagePath" :src="`/api/grading/${row.id}/image`" fit="cover"
+            <div v-if="row.pages?.length" class="rec-pages">
+              <el-tooltip v-for="p in row.pages" :key="p.pageIndex"
+                          :content="`点击第 ${p.pageIndex + 1} 页原图，查看对错标记与各大题得分`" placement="top">
+                <div class="rec-page-item" @click="openMarkById(row.id, p.pageIndex)">
+                  <el-image :src="p.image" fit="cover" class="rec-page-thumb" />
+                  <span v-if="row.pages.length > 1" class="rec-page-no">{{ p.pageIndex + 1 }}</span>
+                </div>
+              </el-tooltip>
+            </div>
+            <el-tooltip v-else-if="row.imagePath" content="点击查看答题卡原图（含对错标记）" placement="top">
+              <el-image :src="`/api/grading/${row.id}/image`" fit="cover"
                         style="width:42px;height:56px;border-radius:3px;cursor:zoom-in"
                         @click="openMark(row)" />
             </el-tooltip>
@@ -335,15 +385,38 @@
     </div>
 
     <!-- 原图对错标记：校正整图上叠加每题判定（对=绿勾，错/空/部分分=红框，待判=橙框） -->
-    <el-dialog v-model="markVisible" width="86%" top="2vh" :title="markData ? `答题卡对错标记：${markData.name}` : '答题卡对错标记'">
+    <el-dialog v-model="markVisible" width="86%" top="2vh" :title="markData ? `答题卡原图：${markData.name}` : '答题卡原图'">
       <div v-loading="markLoading" class="mark-wrap">
         <template v-if="markData">
-          <div class="mark-img-box">
-            <img :src="markData.normImage" class="mark-img" alt="答题卡">
-            <div v-for="(m, i) in markMarks" :key="i" class="mark-box"
-                 :class="{ 'mark-warn': m.warn, 'mark-ok': m.ok }"
-                 :style="{ left: m.left + '%', top: m.top + '%', width: m.width + '%', height: m.height + '%' }">
-              <span class="mark-tag">{{ m.text }}</span>
+          <div v-if="markData.pages?.length > 1" class="mark-page-nav">
+            <el-button size="small" :disabled="markData.pageIdx <= 0" @click="switchMarkPage(-1)">← 上一页</el-button>
+            <span>第 {{ markData.pageIdx + 1 }} 页 / 共 {{ markData.pageCount }} 页</span>
+            <el-button size="small" :disabled="markData.pageIdx >= markData.pageCount - 1" @click="switchMarkPage(1)">下一页 →</el-button>
+            <el-radio-group v-model="markData.pageIdx" size="small" style="margin-left:10px">
+              <el-radio-button v-for="p in markData.pages" :key="p.pageIndex" :value="p.pageIndex">
+                第 {{ p.pageIndex + 1 }} 页
+              </el-radio-button>
+            </el-radio-group>
+          </div>
+          <div class="mark-body">
+            <div class="mark-img-box">
+              <img :src="markData.normImage" class="mark-img" alt="答题卡">
+              <div v-for="(m, i) in markMarks" :key="i" class="mark-box"
+                   :class="{ 'mark-warn': m.warn, 'mark-ok': m.ok }"
+                   :style="{ left: m.left + '%', top: m.top + '%', width: m.width + '%', height: m.height + '%' }">
+                <span class="mark-tag">{{ m.text }}</span>
+              </div>
+            </div>
+            <div v-if="markSections.length" class="mark-sections">
+              <div class="mark-sections-title">第 {{ markData.pageIdx + 1 }} 页各大题得分</div>
+              <div v-for="s in markSections" :key="s.sectionName" class="mark-section-row">
+                <span>{{ s.sectionName }}</span>
+                <b>{{ s.gotScore }} / {{ s.score }}</b>
+              </div>
+              <div class="mark-section-total">
+                <span>本页合计</span>
+                <b>{{ markSectionTotal.got }} / {{ markSectionTotal.full }}</b>
+              </div>
             </div>
           </div>
           <div class="mark-legend">
@@ -570,16 +643,21 @@ async function ensureStems(paperId) {
 }
 const resultStem = p => stemMap.value[p] || ''
 
-// ---------- 原图对错标记 ----------
+// ---------- 原图对错标记（支持多页导航 + 各大题得分） ----------
 const markVisible = ref(false)
 const markLoading = ref(false)
-const markData = ref(null)    // { normImage, pageWidth, pageHeight, cells, verdictMap }
+const markData = ref(null)    // { normImage, pages, pageIdx, pageCount, pageWidth, pageHeight, cells, verdictMap }
+const resultPageIdx = ref(0)
+const currentResultPage = computed(() =>
+  (result.value?.pages || []).find(p => p.pageIndex === resultPageIdx.value) || null)
+
 const markMarks = computed(() => {
   const d = markData.value
   if (!d) return []
   const texts = { CORRECT: '✓', DONE: '✓', WRONG: '错', BLANK: '空', MULTI: '多涂', MANUAL: '待判', PART: '部分分' }
   const out = []
   for (const c of d.cells || []) {
+    if ((c.page || 0) !== d.pageIdx) continue
     const v = d.verdictMap[c.paperItemId]
     if (!v) continue   // 明细缺该题（旧记录）不画框
     const ok = v === 'CORRECT' || v === 'DONE'
@@ -590,25 +668,49 @@ const markMarks = computed(() => {
       ok,
       warn: v === 'MANUAL',
       left: ((bx.x || 0) / d.pageWidth) * 100,
-      top: ((bx.y || 0) / d.pageHeight) * 100,
+      top: (((bx.y || 0) - d.pageIdx * d.pageHeight) / d.pageHeight) * 100,
       width: ((bx.w || 0) / d.pageWidth) * 100,
       height: ((bx.h || 0) / d.pageHeight) * 100,
     })
   }
   return out
 })
+const markSections = computed(() => {
+  const d = markData.value
+  if (!d) return []
+  return (d.pages || []).find(p => p.pageIndex === d.pageIdx)?.sectionScores || []
+})
+const markSectionTotal = computed(() => {
+  const rows = markSections.value
+  return {
+    got: rows.reduce((n, s) => n + Number(s.gotScore || 0), 0),
+    full: rows.reduce((n, s) => n + Number(s.score || 0), 0),
+  }
+})
+function markNormImage(d, pageIdx) {
+  const p = (d.pages || []).find(x => x.pageIndex === pageIdx)
+  return p?.normImage || `/api/grading/${d.gradeId}/page/${pageIdx}/norm`
+}
+function switchMarkPage(delta) {
+  const d = markData.value
+  if (!d) return
+  const next = d.pageIdx + delta
+  if (next < 0 || next >= d.pageCount) return
+  d.pageIdx = next
+  d.normImage = markNormImage(d, next)
+}
 
-async function openMark(row) {
+async function openMarkById(gradeId, pageIndex = 0, label = '') {
   markVisible.value = true
   markLoading.value = true
   markData.value = null
   try {
-    let d = await http.get(`/grading/${row.id}`)
+    let d = await http.get(`/grading/${gradeId}`)
     // 旧记录没有校正图：自动补生成一次（读原图按布局重新透视校正，约 1~3 秒）
     if (!d.normImage) {
       try {
-        await http.post(`/grading/${row.id}/regen-norm`)
-        d = await http.get(`/grading/${row.id}`)
+        await http.post(`/grading/${gradeId}/regen-norm`)
+        d = await http.get(`/grading/${gradeId}`)
       } catch {
         ElMessage.warning('校正图生成失败（旧记录可能缺少原图或答题卡模板），无法显示对错标记')
         markVisible.value = false
@@ -620,28 +722,30 @@ async function openMark(row) {
         return
       }
     }
-    // 标记按「当前得分」计算，而不是识别时的原始判定：
-    // 判满分（含老师改满分）→ 不标；有得分但不满 → 红「部分分」；
-    // 没改过分的主观题 → 橙「待判」；错/空/多涂 → 红。改分保存后重新点开即为最新状态。
+    // 标记按「当前得分」计算：满分别标，部分分标「部分分」，主观题未改分标「待判」
     const verdictMap = {}
     for (const x of d.details || []) {
       const g = Number(x.gotScore || 0)
       const s = Number(x.score || 0)
       let v = x.verdict
-      if (s > 0 && g >= s) {
-        v = 'DONE'
-      } else if (s > 0 && g > 0) {
-        v = 'PART'
-      }
+      if (s > 0 && g >= s) v = 'DONE'
+      else if (s > 0 && g > 0) v = 'PART'
       verdictMap[x.paperItemId] = v
     }
+    const pageCount = d.pageCount || 1
+    const pages = d.pages || []
+    const pageIdx = Math.max(0, Math.min(pageCount - 1, pageIndex || 0))
     markData.value = {
-      normImage: d.normImage,
+      gradeId,
+      normImage: markNormImage({ pages, gradeId }, pageIdx),
+      pages,
+      pageIdx,
+      pageCount,
       pageWidth: d.pageWidth || 2480,
       pageHeight: d.pageHeight || 3508,
       cells: d.cells || [],
       verdictMap,
-      name: `${row.studentName || '待确认'}（${row.studentNo || '考号未识别'}）`,
+      name: label || `${d.grade?.studentName || '待确认'}（${d.grade?.studentNo || '考号未识别'}）`,
     }
   } catch {
     markVisible.value = false
@@ -649,6 +753,7 @@ async function openMark(row) {
     markLoading.value = false
   }
 }
+function openMark(row) { openMarkById(row.id, 0, `${row.studentName || '待确认'}（${row.studentNo || '考号未识别'}）`) }
 
 /** 得分框回车：焦点跳到下一题，并短暂显示下一题学生作答情况供打分参考 */
 const scoreRefs = []
@@ -877,7 +982,11 @@ async function viewRecord(id) {
       totalScore: g.totalScore, fullScore: g.fullScore, status: g.status,
       correct: cnt.CORRECT, wrong: cnt.WRONG, blank: cnt.BLANK, multi: cnt.MULTI,
       details: d.details || [],
+      pageCount: d.pageCount || g.pageCount || 1, pages: d.pages || [],
+      pageIndex: d.pageIndex, scannedPages: d.scannedPages || [],
+      nextPageIndex: d.nextPageIndex, needNextPage: d.needNextPage, sectionScores: d.sectionScores || [],
     }
+    resultPageIdx.value = 0
     ensureStems(g.paperId)
     window.scrollTo({ top: 0, behavior: 'smooth' })
   } catch (e) { /* 拦截器已提示 */ }
@@ -989,7 +1098,11 @@ async function showMobileResult(id) {
       totalScore: g.totalScore, fullScore: g.fullScore,
       correct: cnt.CORRECT, wrong: cnt.WRONG, blank: cnt.BLANK, multi: cnt.MULTI,
       details: d.details || [],
+      pageCount: d.pageCount || g.pageCount || 1, pages: d.pages || [],
+      pageIndex: d.pageIndex, scannedPages: d.scannedPages || [],
+      nextPageIndex: d.nextPageIndex, needNextPage: d.needNextPage, sectionScores: d.sectionScores || [],
     }
+    resultPageIdx.value = 0
     ensureStems(g.paperId)
     ElMessage.success(`📱 新答题卡已出分：考号 ${g.studentNo || '未识别'}，总分 ${g.totalScore} / ${g.fullScore}`)
   } catch (e) {}
@@ -1011,13 +1124,41 @@ async function doGrade() {
       merged = await http.post(url, fd, { headers: { 'Content-Type': 'multipart/form-data' } })
     }
     result.value = merged
+    resultPageIdx.value = 0
     ElMessage.success(list.length > 1 ? `阅卷完成（共 ${list.length} 页，${merged.details?.length ?? 0} 题）` : '阅卷完成')
+    if (merged?.needNextPage) {
+      ElMessage.warning(`请继续扫描该生第 ${(merged.nextPageIndex ?? 0) + 1} 页（共 ${merged.pageCount} 页）`)
+    }
     // 本机刚出的分不再由轮询重复弹出
     if (result.value?.gradeId != null && seenRecordIds) {
       seenRecordIds.add(String(result.value.gradeId))
     }
     loadRecords()
   } finally { grading.value = false }
+}
+
+/** 多页答题卡：为当前阅卷记录继续扫描下一页 */
+async function onNextPageFile(f) {
+  const raw = f?.raw
+  if (!raw || !result.value?.gradeId) return
+  grading.value = true
+  try {
+    const fd = new FormData()
+    fd.append('file', raw)
+    const nextIdx = result.value.nextPageIndex ?? 0
+    const url = `/grading/grade?paperId=${paperId.value}&mode=${gradeMode.value}` +
+      `&mergeInto=${result.value.gradeId}&pageIndex=${nextIdx}`
+    const r = await http.post(url, fd, { headers: { 'Content-Type': 'multipart/form-data' } })
+    result.value = r
+    resultPageIdx.value = nextIdx
+    if (r.needNextPage) {
+      ElMessage.warning(`已收第 ${nextIdx + 1} 页，请继续扫描第 ${(r.nextPageIndex ?? 0) + 1} 页`)
+    } else {
+      ElMessage.success(`该生 ${r.pageCount} 页答题卡已全部扫描完成`)
+    }
+    if (r.gradeId != null && seenRecordIds) seenRecordIds.add(String(r.gradeId))
+    loadRecords()
+  } catch (e) { /* 拦截器提示 */ } finally { grading.value = false }
 }
 
 async function confirmScore() {
@@ -1291,4 +1432,30 @@ onBeforeUnmount(() => {
 .mark-dot.warn { background: rgba(230, 162, 60, .3); border: 2px solid #E6A23C; }
 .hint-ocr-title { font-weight: 600; color: #303133; margin-bottom: 4px; }
 .hint-ocr-text { color: #606266; font-size: 13px; line-height: 1.6; white-space: pre-wrap; word-break: break-all; }
+
+/* 多页答题卡：阅卷结果逐页导航 */
+.page-nav { margin-top: 12px; padding: 10px 12px; background: #f8fafc; border: 1px solid #ebeef5; border-radius: 6px; }
+.page-nav-head { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; margin-bottom: 8px; }
+.page-nav-list { display: flex; gap: 10px; flex-wrap: wrap; }
+.page-nav-item { display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 4px; border: 2px solid transparent; border-radius: 6px; cursor: pointer; font-size: 12px; color: #606266; }
+.page-nav-item.active { border-color: #409EFF; background: #ecf5ff; }
+.page-nav-thumb { width: 62px; height: 84px; background: #fff; border: 1px solid #dcdfe6; border-radius: 3px; cursor: zoom-in; }
+.page-nav-scores { margin-top: 8px; display: flex; gap: 6px; align-items: center; flex-wrap: wrap; font-size: 12px; color: #606266; }
+
+/* 阅卷记录：每个学生多页缩略图 */
+.rec-pages { display: flex; gap: 3px; flex-wrap: wrap; }
+.rec-page-item { position: relative; cursor: zoom-in; }
+.rec-page-thumb { width: 38px; height: 50px; border-radius: 3px; border: 1px solid #ebeef5; }
+.rec-page-no { position: absolute; right: 0; bottom: 0; background: #409EFF; color: #fff; font-size: 10px; line-height: 1; padding: 1px 3px; border-radius: 2px; }
+
+/* 原图弹窗：页导航 + 各大题得分 */
+.mark-page-nav { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
+.mark-body { display: flex; gap: 16px; align-items: flex-start; }
+.mark-sections { min-width: 190px; background: #f8fafc; border: 1px solid #ebeef5; border-radius: 6px; padding: 10px 12px; }
+.mark-sections-title { font-weight: 600; font-size: 13px; margin-bottom: 8px; color: #303133; }
+.mark-section-row, .mark-section-total { display: flex; justify-content: space-between; gap: 16px; font-size: 13px; padding: 4px 0; border-bottom: 1px dashed #ebeef5; }
+.mark-section-row span, .mark-section-total span { color: #606266; }
+.mark-section-row b { color: #409EFF; }
+.mark-section-total { margin-top: 4px; border-bottom: none; font-weight: 600; }
+.mark-section-total b { color: #67C23A; }
 </style>

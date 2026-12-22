@@ -6,6 +6,8 @@ import lombok.Data;
 
 import java.math.BigDecimal;
 import java.time.LocalDateTime;
+import java.util.List;
+import java.util.Map;
 
 @Data
 @TableName("grade_sheet")
@@ -42,4 +44,11 @@ public class GradeSheet {
     private LocalDateTime createTime;
     @TableLogic
     private Integer deleted;
+    /** 非数据库字段：多页答题卡页数与逐页图片信息 */
+    @TableField(exist = false)
+    @JsonProperty("pageCount")
+    private Integer pageCount;
+    @TableField(exist = false)
+    @JsonProperty("pages")
+    private List<Map<String, Object>> pages;
 }

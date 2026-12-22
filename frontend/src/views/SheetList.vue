@@ -325,18 +325,33 @@ async function saveAnswers() {
 }
 
 async function del(id) {
+  let grades = 0
+  try { grades = await http.post('/answer-sheet/grade-count', [id]) } catch { /* 忽略统计失败 */ }
+  const msg = grades > 0
+    ? `删除此答题卡将一并删除与其相关的 ${grades} 条阅卷记录（含成绩、作答截图与图片），且不可恢复。确定继续吗？`
+    : '确定删除此答题卡吗？删除后不可在列表中恢复。'
+  try {
+    await ElMessageBox.confirm(msg, '删除答题卡', {
+      type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消',
+    })
+  } catch { return }
   await http.delete(`/answer-sheet/${id}`)
-  ElMessage.success('已删除')
+  ElMessage.success(grades > 0 ? `已删除答题卡及 ${grades} 条关联阅卷记录` : '已删除')
   load()
 }
 
-/** 批量删除勾选的答题卡（逻辑删除，图片文件保留） */
+/** 批量删除勾选的答题卡（同时删除关联阅卷记录） */
 async function batchDel() {
   const n = selected.value.length
+  let grades = 0
+  try { grades = await http.post('/answer-sheet/grade-count', selected.value.map(s => s.id)) } catch { /* 忽略统计失败 */ }
+  const msg = grades > 0
+    ? `确定删除选中的 ${n} 张答题卡吗？将一并删除与其相关的 ${grades} 条阅卷记录（含成绩、作答截图与图片），且不可恢复。`
+    : `确定删除选中的 ${n} 张答题卡吗？删除后不可在列表中恢复。`
   try {
-    await ElMessageBox.confirm(
-      `确定删除选中的 ${n} 张答题卡吗？删除后不可在列表中恢复。`,
-      '批量删除', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' })
+    await ElMessageBox.confirm(msg, '批量删除', {
+      type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消',
+    })
   } catch { return }
   batchDeleting.value = true
   try {
@@ -344,7 +359,7 @@ async function batchDel() {
     if (!cnt) {
       ElMessage.warning('未删除任何答题卡（所选记录可能已不存在）')
     } else {
-      ElMessage.success(`已删除 ${cnt} 张答题卡`)
+      ElMessage.success(`已删除 ${cnt} 张答题卡${grades > 0 ? `及 ${grades} 条关联阅卷记录` : ''}`)
     }
     selected.value = []
     await load()

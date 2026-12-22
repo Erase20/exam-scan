@@ -310,6 +310,7 @@ public class GradingService {
             Map<String, Object> d = new LinkedHashMap<>();
             d.put("paperItemId", it.getId());
             d.put("questionId", it.getQuestionId());
+            d.put("page", pageIndex);
             // 题号取答题卡布局里算好的（大题内序号，与试卷一致），旧布局没有该字段时退回原卷题号
             d.put("qNo", cellNo(cell, q));
             d.put("sectionName", it.getSectionName() == null ? "" : it.getSectionName());
@@ -342,6 +343,7 @@ public class GradingService {
             Map<String, Object> d = new LinkedHashMap<>();
             d.put("paperItemId", it.getId());
             d.put("questionId", it.getQuestionId());
+            d.put("page", pageIndex);
             d.put("qNo", cellNo(cell, q));
             d.put("sectionName", it.getSectionName() == null ? "" : it.getSectionName());
             d.put("qType", it.getQType());
@@ -401,7 +403,8 @@ public class GradingService {
                 fillMissingStudentInfo(existing, pageStudent);
                 matchStudentLibrary(existing);
                 gradeSheetMapper.updateById(existing);
-                return gradeOut(existing, prev, useOcr, true);
+                savePageImages(existing, imageBytes, norm, pageIndex);
+                return gradeOut(existing, prev, useOcr, true, sheet, pageIndex);
             }
         }
 
@@ -431,30 +434,8 @@ public class GradingService {
         // 考生管理规则：考生必须预先在考生管理中导入/录入；
         // 阅卷不再自动登记新考生，未命中考生库的记录标记 inLibrary=false，由前端提示并允许人工修正
 
-        // 保存答题卡原图，供阅卷记录回看与导出
-        if (imageBytes != null && imageBytes.length > 0) {
-            try {
-                Path dir = Paths.get(storageRoot, "grade");
-                Files.createDirectories(dir);
-                Path imgPath = dir.resolve(gs.getId() + ".jpg");
-                Files.write(imgPath, imageBytes);
-                gs.setImagePath(imgPath.toString());
-                gradeSheetMapper.updateById(gs);
-            } catch (Exception e) {
-                log.warn("答题卡原图保存失败: {}", e.getMessage());
-            }
-        }
-        // 保存透视校正后的整图（与 layout box 同坐标系）：答卷详情在原图上叠加对错标记用
-        try {
-            Path dir = Paths.get(storageRoot, "grade");
-            Files.createDirectories(dir);
-            Path normPath = dir.resolve(gs.getId() + "-norm.jpg");
-            if (!Files.exists(normPath)) {
-                ImageIO.write(norm, "jpg", normPath.toFile());
-            }
-        } catch (Exception e) {
-            log.warn("校正图保存失败（不影响阅卷）: {}", e.getMessage());
-        }
+        // 保存本页原图与透视校正图（多页时按页号分别留存，供阅卷记录逐页回看）
+        savePageImages(gs, imageBytes, norm, pageIndex);
 
         // 姓名/班级/学号：保存选区截图供人工辨认（识别结果已由每页信息区 OCR 得出）
         try {
@@ -473,10 +454,119 @@ public class GradingService {
         log.info("阅卷计时 paperId={} 作答区截图+OCR {}ms 总计 {}ms", paperId,
                 System.currentTimeMillis() - tInfo, System.currentTimeMillis() - t0);
 
-        return gradeOut(gs, details, useOcr, inLibrary);
+        return gradeOut(gs, details, useOcr, inLibrary, sheet, pageIndex);
     }
 
-    private Map<String, Object> gradeOut(GradeSheet gs, List<Map<String, Object>> details, boolean useOcr, boolean inLibrary) {
+    /** 保存某页原图与校正图；首页同时写旧文件名，兼容历史接口 */
+    private void savePageImages(GradeSheet gs, byte[] imageBytes, BufferedImage norm, int pageIndex) {
+        try {
+            Path dir = Paths.get(storageRoot, "grade");
+            Files.createDirectories(dir);
+            if (imageBytes != null && imageBytes.length > 0) {
+                Files.write(dir.resolve(gs.getId() + "-p" + pageIndex + ".jpg"), imageBytes);
+                if (pageIndex == 0) {
+                    Path imgPath = dir.resolve(gs.getId() + ".jpg");
+                    Files.write(imgPath, imageBytes);
+                    gs.setImagePath(imgPath.toString());
+                    gradeSheetMapper.updateById(gs);
+                } else if (gs.getImagePath() == null || gs.getImagePath().isBlank()) {
+                    Path imgPath = dir.resolve(gs.getId() + "-p0.jpg");
+                    if (Files.exists(imgPath)) {
+                        gs.setImagePath(imgPath.toString());
+                        gradeSheetMapper.updateById(gs);
+                    }
+                }
+            }
+            if (norm != null) {
+                ImageIO.write(norm, "jpg", dir.resolve(gs.getId() + "-norm-p" + pageIndex + ".jpg").toFile());
+                if (pageIndex == 0) {
+                    ImageIO.write(norm, "jpg", dir.resolve(gs.getId() + "-norm.jpg").toFile());
+                }
+            }
+        } catch (Exception e) {
+            log.warn("保存第 {} 页答题卡图片失败: {}", pageIndex + 1, e.getMessage());
+        }
+    }
+
+    /** 答题卡总页数（布局优先，其次模板字段） */
+    private int sheetPageCount(AnswerSheet sheet) {
+        if (sheet != null) {
+            try {
+                Map<?, ?> layout = json.readValue(sheet.getLayoutJson(), Map.class);
+                int n = num(layout.get("pageCount"), 0);
+                if (n > 0) return n;
+            } catch (Exception ignored) {
+            }
+            if (sheet.getPageCount() != null && sheet.getPageCount() > 0) return sheet.getPageCount();
+        }
+        return 1;
+    }
+
+    /** 已保存的各页信息（含每页各大题得分） */
+    private List<Map<String, Object>> pageInfos(GradeSheet gs, List<Map<String, Object>> details) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        try {
+            Path dir = Paths.get(storageRoot, "grade");
+            if (!Files.isDirectory(dir)) return out;
+            List<Integer> pages = new ArrayList<>();
+            try (var stream = Files.list(dir)) {
+                stream.map(p -> p.getFileName().toString())
+                        .filter(n -> n.startsWith(gs.getId() + "-p") && n.endsWith(".jpg"))
+                        .forEach(n -> {
+                            String mid = n.substring((gs.getId() + "-p").length(), n.length() - 4);
+                            if (mid.matches("\\d+")) pages.add(Integer.parseInt(mid));
+                        });
+            }
+            Collections.sort(pages);
+            for (int p : pages) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("pageIndex", p);
+                m.put("image", "/api/grading/" + gs.getId() + "/page/" + p + "/image");
+                m.put("normImage", "/api/grading/" + gs.getId() + "/page/" + p + "/norm");
+                m.put("sectionScores", sectionScoresOf(details, p));
+                out.add(m);
+            }
+        } catch (Exception e) {
+            log.warn("读取多页答题卡信息失败: {}", e.getMessage());
+        }
+        return out;
+    }
+
+    /** 按大题汇总得分（可限定某一页） */
+    private List<Map<String, Object>> sectionScoresOf(List<Map<String, Object>> details, Integer pageIndex) {
+        Map<String, Map<String, Object>> groups = new LinkedHashMap<>();
+        for (Map<String, Object> d : details) {
+            Object pg = d.get("page");
+            int p = pg instanceof Number n ? n.intValue() : 0;
+            if (pageIndex != null && p != pageIndex) continue;
+            String sec = d.get("sectionName") == null ? "" : String.valueOf(d.get("sectionName"));
+            if (sec.isBlank()) sec = "其他";
+            Map<String, Object> g = groups.computeIfAbsent(sec, k -> {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.put("sectionName", k);
+                m.put("score", BigDecimal.ZERO);
+                m.put("gotScore", BigDecimal.ZERO);
+                m.put("count", 0);
+                return m;
+            });
+            g.put("score", ((BigDecimal) g.get("score")).add(toBigDecimal(d.get("score"))));
+            g.put("gotScore", ((BigDecimal) g.get("gotScore")).add(toBigDecimal(d.get("gotScore"))));
+            g.put("count", (Integer) g.get("count") + 1);
+        }
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Map<String, Object> g : groups.values()) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("sectionName", g.get("sectionName"));
+            m.put("score", ((BigDecimal) g.get("score")).setScale(1, RoundingMode.HALF_UP).doubleValue());
+            m.put("gotScore", ((BigDecimal) g.get("gotScore")).setScale(1, RoundingMode.HALF_UP).doubleValue());
+            m.put("count", g.get("count"));
+            out.add(m);
+        }
+        return out;
+    }
+
+    private Map<String, Object> gradeOut(GradeSheet gs, List<Map<String, Object>> details, boolean useOcr,
+                                         boolean inLibrary, AnswerSheet sheet, int pageIndex) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("gradeId", gs.getId());
         out.put("mode", useOcr ? "ocr" : "fast");
@@ -493,6 +583,22 @@ public class GradingService {
         out.put("totalScore", gs.getTotalScore());
         out.put("fullScore", gs.getFullScore());
         out.put("details", details);
+
+        List<Map<String, Object>> pages = pageInfos(gs, details);
+        int pageCount = sheetPageCount(sheet);
+        Set<Integer> scanned = new LinkedHashSet<>();
+        for (Map<String, Object> p : pages) scanned.add((Integer) p.get("pageIndex"));
+        Integer nextPage = null;
+        for (int i = 0; i < pageCount; i++) {
+            if (!scanned.contains(i)) { nextPage = i; break; }
+        }
+        out.put("pageCount", pageCount);
+        out.put("pageIndex", pageIndex);
+        out.put("pages", pages);
+        out.put("scannedPages", new ArrayList<>(scanned));
+        out.put("nextPageIndex", nextPage);
+        out.put("needNextPage", pageCount > 1 && nextPage != null);
+        out.put("sectionScores", sectionScoresOf(details, null));
         return out;
     }
 
@@ -707,7 +813,13 @@ public class GradingService {
             w.eq(GradeSheet::getPaperId, paperId);
         }
         w.orderByDesc(GradeSheet::getId);
-        return gradeSheetMapper.selectList(w);
+        List<GradeSheet> list = gradeSheetMapper.selectList(w);
+        for (GradeSheet gs : list) {
+            List<Map<String, Object>> pages = pageInfos(gs, List.of());
+            gs.setPages(pages);
+            gs.setPageCount(Math.max(1, pages.size()));
+        }
+        return list;
     }
 
     /** 阅卷结果详情（含逐题明细） */
@@ -736,8 +848,9 @@ public class GradingService {
             out.put("pageHeight", marks.get("pageHeight"));
             out.put("cells", marks.get("cells"));
         }
+        List<Map<String, Object>> details = List.of();
         try {
-            List<Map<String, Object>> details = json.readValue(
+            details = json.readValue(
                     gs.getDetailJson() == null ? "[]" : gs.getDetailJson(), List.class);
             // 切图随详情一起返回 data URL：回车跳题时提示条无需再发图片请求，避免偶发空白
             for (Map<String, Object> d : details) {
@@ -752,6 +865,27 @@ public class GradingService {
         } catch (Exception e) {
             out.put("details", List.of());
         }
+        // 多页答题卡：逐页原图/校正图与各大题得分，供阅卷记录导航查看
+        AnswerSheet sheet = sheetMapper.selectAnyById(gs.getSheetId());
+        if (sheet == null && gs.getPaperId() != null) {
+            sheet = sheetMapper.selectLatestAnyByPaper(gs.getPaperId());
+        }
+        List<Map<String, Object>> pages = pageInfos(gs, details);
+        int pageCount = Math.max(sheetPageCount(sheet), pages.isEmpty() ? 1 : pages.size());
+        Set<Integer> scanned = new LinkedHashSet<>();
+        for (Map<String, Object> p : pages) scanned.add((Integer) p.get("pageIndex"));
+        Integer nextPage = null;
+        for (int i = 0; i < pageCount; i++) {
+            if (!scanned.contains(i)) { nextPage = i; break; }
+        }
+        gs.setPageCount(pageCount);
+        gs.setPages(pages);
+        out.put("pageCount", pageCount);
+        out.put("pages", pages);
+        out.put("scannedPages", new ArrayList<>(scanned));
+        out.put("nextPageIndex", nextPage);
+        out.put("needNextPage", pageCount > 1 && nextPage != null);
+        out.put("sectionScores", sectionScoresOf(details, null));
         // 姓名/班级/学号选区截图 + 完整信息区整图（存在才返回）
         out.put("nameCrop", cropExists(gs.getId(), "name") ? "/api/grading/" + gs.getId() + "/crop/name" : null);
         out.put("classCrop", cropExists(gs.getId(), "class") ? "/api/grading/" + gs.getId() + "/crop/class" : null);
@@ -1856,6 +1990,20 @@ public class GradingService {
         }
     }
 
+    /** 读取多页答题卡指定页的图片（norm=true 读校正图）；首页回退旧文件名 */
+    public byte[] loadPageImage(Long id, int pageIndex, boolean norm) {
+        try {
+            Path dir = Paths.get(storageRoot, "grade");
+            Path p = dir.resolve(id + (norm ? "-norm-p" : "-p") + pageIndex + ".jpg");
+            if (!Files.exists(p) && pageIndex == 0) {
+                p = dir.resolve(id + (norm ? "-norm" : "") + ".jpg");
+            }
+            return Files.exists(p) ? Files.readAllBytes(p) : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     /**
      * 为历史记录补生成透视校正整图（原图对错标记用）：
      * 读原图 → 按答题卡布局做透视校正 → 存 grade/{id}-norm.jpg。已有则直接返回成功。
@@ -1906,7 +2054,11 @@ public class GradingService {
 
     private boolean normImageExists(Long id) {
         try {
-            return Files.exists(Paths.get(storageRoot, "grade", id + "-norm.jpg"));
+            Path dir = Paths.get(storageRoot, "grade");
+            if (Files.exists(dir.resolve(id + "-norm.jpg"))) return true;
+            try (var stream = Files.list(dir)) {
+                return stream.anyMatch(p -> p.getFileName().toString().startsWith(id + "-norm-p"));
+            }
         } catch (Exception e) {
             return false;
         }
@@ -1920,6 +2072,7 @@ public class GradingService {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("pageWidth", 2480);
         out.put("pageHeight", 3508);
+        out.put("pageCount", 1);
         List<Map<String, Object>> cells = new ArrayList<>();
         if (sheetId != null) {
             try {
@@ -1934,6 +2087,7 @@ public class GradingService {
                     Map<?, ?> layout = json.readValue(sheet.getLayoutJson(), Map.class);
                     out.put("pageWidth", num(layout.get("pageWidth"), 2480));
                     out.put("pageHeight", num(layout.get("pageHeight"), 3508));
+                    out.put("pageCount", num(layout.get("pageCount"), 1));
                     Object rawCells = layout.get("cells");
                     if (rawCells instanceof List<?> list) {
                         for (Object o : list) {
@@ -1945,6 +2099,7 @@ public class GradingService {
                                 }
                                 m.put("paperItemId", pid);
                                 m.put("qNo", c.get("qNo"));
+                                m.put("page", num(c.get("page"), 0));
                                 m.put("box", bx);
                                 cells.add(m);
                             }
@@ -1977,6 +2132,28 @@ public class GradingService {
             cleanupImages(gs);
         }
         return n;
+    }
+
+    /** 按答题卡 id 统计关联阅卷记录数（供删除前警告） */
+    public int countBySheetIds(List<Long> sheetIds) {
+        if (sheetIds == null || sheetIds.isEmpty()) return 0;
+        List<Long> distinct = sheetIds.stream().filter(Objects::nonNull).distinct().toList();
+        if (distinct.isEmpty()) return 0;
+        Long cnt = gradeSheetMapper.selectCount(new LambdaQueryWrapper<GradeSheet>()
+                .in(GradeSheet::getSheetId, distinct));
+        return cnt == null ? 0 : cnt.intValue();
+    }
+
+    /** 删除答题卡时一并删除所有关联阅卷记录（含图片文件） */
+    @Transactional(rollbackFor = Exception.class)
+    public int deleteBySheetIds(List<Long> sheetIds) {
+        if (sheetIds == null || sheetIds.isEmpty()) return 0;
+        List<Long> distinct = sheetIds.stream().filter(Objects::nonNull).distinct().toList();
+        if (distinct.isEmpty()) return 0;
+        List<GradeSheet> sheets = gradeSheetMapper.selectList(new LambdaQueryWrapper<GradeSheet>()
+                .in(GradeSheet::getSheetId, distinct));
+        List<Long> ids = sheets.stream().map(GradeSheet::getId).toList();
+        return ids.isEmpty() ? 0 : deleteRecords(ids);
     }
 
     /** 删除记录对应的所有图片文件：原图 + 各类选区/作答区截图（{id}-*.jpg） */

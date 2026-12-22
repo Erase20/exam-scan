@@ -99,6 +99,15 @@
       </div>
       <div class="m-sub">考号 {{ result.studentNo || '未识别' }} · 姓名 {{ result.studentName || '未识别' }} · 班级 {{ result.className || '未识别' }}</div>
       <div class="m-sub">客观题 {{ result.objectiveScore }} 分 · {{ result.mode === 'fast' ? '快速截图模式' : '全部 OCR 模式' }}</div>
+      <div v-if="result.needNextPage" class="m-next-page">
+        <div class="m-next-page-title">📄 多页答题卡：已收第 {{ (result.pageIndex ?? 0) + 1 }} 页 / 共 {{ result.pageCount }} 页</div>
+        <div class="m-next-page-text">请继续拍摄该生第 {{ (result.nextPageIndex ?? 0) + 1 }} 页，下一张会自动合并到记录 #{{ result.gradeId }}</div>
+        <button type="button" class="m-next-page-btn" @click="frameVisible = true">📷 拍摄第 {{ (result.nextPageIndex ?? 0) + 1 }} 页</button>
+      </div>
+      <div v-else-if="result.pageCount > 1" class="m-next-page done">
+        <div class="m-next-page-title">✅ 该生 {{ result.pageCount }} 页答题卡已全部扫描完成</div>
+        <button type="button" class="m-next-page-btn" @click="mergeIntoId = null">换一位学生</button>
+      </div>
       <!-- 非考生库考生提示 + 修正入口 -->
       <div v-if="result.inLibrary === false" class="m-lib-warn">
         <div class="m-lib-warn-text">
@@ -405,6 +414,8 @@ async function taskDetail(t) {
       nameCrop: d.nameCrop, classCrop: d.classCrop, idCrop: d.idCrop, infoCrop: d.infoCrop,
       objectiveScore: g.objectiveScore, totalScore: g.totalScore, fullScore: g.fullScore, status: g.status,
       correct: cnt.CORRECT, wrong: cnt.WRONG, blank: cnt.BLANK, multi: cnt.MULTI, details: d.details || [],
+      pageCount: d.pageCount || 1, pages: d.pages || [], pageIndex: d.pageIndex,
+      nextPageIndex: d.nextPageIndex, needNextPage: d.needNextPage, sectionScores: d.sectionScores || [],
     }
     window.scrollTo({ top: 0, behavior: 'smooth' })
   } catch (e) { /* 拦截器已提示 */ }
@@ -424,6 +435,8 @@ async function showRecord(id) {
       totalScore: g.totalScore, fullScore: g.fullScore, status: g.status,
       correct: cnt.CORRECT, wrong: cnt.WRONG, blank: cnt.BLANK, multi: cnt.MULTI,
       details: d.details || [],
+      pageCount: d.pageCount || 1, pages: d.pages || [], pageIndex: d.pageIndex,
+      nextPageIndex: d.nextPageIndex, needNextPage: d.needNextPage, sectionScores: d.sectionScores || [],
     }
     window.scrollTo({ top: 0, behavior: 'smooth' })
   } catch (e) { /* 拦截器已提示 */ }
@@ -487,6 +500,21 @@ onBeforeUnmount(() => {
   border: 0; border-radius: 8px; background: #e6a23c; color: #fff;
   font-size: 15px; font-weight: 600; font-family: inherit; cursor: pointer;
 }
+/* 多页答题卡：继续拍摄下一页提示 */
+.m-next-page {
+  margin: 8px 0; padding: 10px; border-radius: 8px;
+  background: #fdf6ec; border: 1px solid #f5dab1; text-align: center;
+}
+.m-next-page.done { background: #f0f9eb; border-color: #c2e7b0; }
+.m-next-page-title { font-size: 13px; color: #b88230; font-weight: 600; margin-bottom: 5px; }
+.m-next-page.done .m-next-page-title { color: #67c23a; }
+.m-next-page-text { font-size: 12px; color: #606266; margin-bottom: 8px; }
+.m-next-page-btn {
+  display: block; width: 100%; box-sizing: border-box; padding: 9px 0;
+  border: 0; border-radius: 8px; background: #e6a23c; color: #fff;
+  font-size: 14px; font-weight: 600; font-family: inherit; cursor: pointer;
+}
+.m-next-page.done .m-next-page-btn { background: #67c23a; }
 /* 修正弹窗 */
 .m-modal-mask {
   position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 2000;

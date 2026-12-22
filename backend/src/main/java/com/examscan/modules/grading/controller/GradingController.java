@@ -155,6 +155,26 @@ public class GradingController {
         return ResponseEntity.ok().contentType(MediaType.IMAGE_JPEG).body(bytes);
     }
 
+    /** 多页答题卡：指定页原图 */
+    @GetMapping("/{id}/page/{pageIndex}/image")
+    public ResponseEntity<byte[]> pageImage(@PathVariable Long id, @PathVariable int pageIndex) {
+        byte[] bytes = service.loadPageImage(id, pageIndex, false);
+        if (bytes == null) {
+            return ResponseEntity.notFound().build();
+        }
+        return ResponseEntity.ok().contentType(MediaType.IMAGE_JPEG).body(bytes);
+    }
+
+    /** 多页答题卡：指定页透视校正图 */
+    @GetMapping("/{id}/page/{pageIndex}/norm")
+    public ResponseEntity<byte[]> pageNormImage(@PathVariable Long id, @PathVariable int pageIndex) {
+        byte[] bytes = service.loadPageImage(id, pageIndex, true);
+        if (bytes == null) {
+            return ResponseEntity.notFound().build();
+        }
+        return ResponseEntity.ok().contentType(MediaType.IMAGE_JPEG).body(bytes);
+    }
+
     /** 为历史记录补生成校正图（原图标记功能首次使用时自动调用） */
     @PostMapping("/{id}/regen-norm")
     public R<Boolean> regenNorm(@PathVariable Long id) {
