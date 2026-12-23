@@ -65,7 +65,7 @@ public class PerspectiveCorrector {
 
     /** 实时取景用：只返回 TL/TR/BL/BR 四点（原图像素坐标），未找到返回 null */
     public static double[][] detectMarkers(BufferedImage src, int pageW, int pageH) {
-        return findMarkerCenters(trimToSinglePage(src, pageW, pageH), pageW, pageH, false);
+        return findMarkerCenters(trimToSinglePage(src, pageW, pageH), pageW, pageH);
     }
 
     /**
@@ -96,12 +96,14 @@ public class PerspectiveCorrector {
     }
 
     /**
-     * 实时取景预览专用：相比正式裁切放宽候选门限与阈值轮次，让小帧/略虚/淡印也能更快锁定。
-     * 几何校验与目标位置验证完全沿用严格逻辑，不会把卷面涂点群误锁为四角；
-     * 正式 auto-crop 与判分仍走 detectMarkers/findMarkerCenters 的严格参数，精度不受影响。
+     * 实时取景预览：与正式裁切共用完全一致的严格参数。
+     * 曾为「更容易锁定」放宽低阈值/候选门限，但实测会把卷面涂点/页码块误锁为四角
+     * （绿点看似到位、按点裁切后仍歪斜），且低阈值轮候选爆炸导致定位慢 10 倍。
+     * 真正让缩略帧能锁定的修复是 targetMatchRatio 的源图坐标越界判断，
+     * 严格参数在 700/1200/3072px 均能准确锁定真四角，故预览与正式统一。
      */
     public static double[][] detectMarkersPreview(BufferedImage src, int pageW, int pageH) {
-        return findMarkerCenters(trimToSinglePage(src, pageW, pageH), pageW, pageH, true);
+        return detectMarkers(src, pageW, pageH);
     }
 
     /**
@@ -180,10 +182,6 @@ public class PerspectiveCorrector {
      *     选第一个通过校验的组合，避免单一极值候选被干扰块顶掉。
      */
     private static double[][] findMarkerCenters(BufferedImage img, int pageW, int pageH) {
-        return findMarkerCenters(img, pageW, pageH, false);
-    }
-
-    private static double[][] findMarkerCenters(BufferedImage img, int pageW, int pageH, boolean preview) {
         int w = img.getWidth(), h = img.getHeight();
         // 降采样加速（每 2 像素取 1）
         int step = Math.max(1, Math.min(w, h) / 1200);
@@ -203,21 +201,16 @@ public class PerspectiveCorrector {
         // 扫描 110~170 中段 + Otsu。准确率不靠"先到先得"：全部轮次的合格组合
         // 统一收集评分，最终取总分最高的组合（目标验证强度 + 几何规整度）。
         int otsuT = otsu(hist, sw * sh);
-        // 预览模式多扫几个更低阈值（90/100），覆盖暗光/浅印/小帧下偏灰的 marker；
-        // 正式模式不变，避免高阈值轮引入阴影干扰。
-        int[] thresholds = preview
-                ? unique(new int[]{90, 100, 110, 120, 130, 140, 150, 160, 170, otsuT, otsuT - 25, otsuT + 25})
-                : unique(new int[]{110, 120, 130, 140, 150, 160, 170, otsuT, otsuT - 25, otsuT + 25});
+        int[] thresholds = unique(new int[]{110, 120, 130, 140, 150, 160, 170, otsuT, otsuT - 25, otsuT + 25});
         for (int threshold : thresholds) {
-            List<double[]> cand = collectCandidates(gray, threshold, sw, sh, step, preview);
+            List<double[]> cand = collectCandidates(gray, threshold, sw, sh, step);
             if (cand.size() < 4) {
                 log.info("定位标记不足（{} 个, 阈值 {}）", cand.size(), threshold);
                 continue;
             }
             // 验证时的暗判定线用图自身 Otsu 阈值：印刷不清晰的 marker 灰度偏浅
             // （150~190），固定 g<140 会把"正确的四角组合"误杀。
-            // 预览模式放宽到 185，让淡印小帧也能通过目标位置验证。
-            List<ScoredQuad> quads = pickQuad(cand, img, pageW, pageH, Math.min(otsuT, preview ? 185 : 170), preview);
+            List<ScoredQuad> quads = pickQuad(cand, img, pageW, pageH, Math.min(otsuT, 170));
             if (quads.isEmpty()) {
                 continue;
             }
@@ -240,10 +233,6 @@ public class PerspectiveCorrector {
 
     /** 按阈值二值化后提取方块候选（连通域 BFS + 形状过滤），坐标为原图像素 */
     private static List<double[]> collectCandidates(int[] gray, int threshold, int sw, int sh, int step) {
-        return collectCandidates(gray, threshold, sw, sh, step, false);
-    }
-
-    private static List<double[]> collectCandidates(int[] gray, int threshold, int sw, int sh, int step, boolean preview) {
         boolean[] dark = new boolean[sw * sh];
         for (int i = 0; i < dark.length; i++) {
             dark[i] = gray[i] < threshold;
@@ -298,13 +287,8 @@ public class PerspectiveCorrector {
             // fill 0.52、bw 6：印刷不清晰的 marker 边缘断续/发虚，与阴影粘连时
             // 填充率会掉到 0.5x；实时取景 700px 小帧里 marker 仅 ~17px。
             // 过严会漏检真定位点，误检由几何校验+目标验证+评分择优兜底。
-            // 预览模式放宽面积/填充率/最小边长：小帧下 marker 仅十几像素且经 JPEG 压缩，
-            // 边缘发虚会让填充率掉到 0.5x、bbox 缩到 4~5px，过严会误杀真定位点。
-            double minArea = preview ? 0.00003 : 0.00008;
-            double minFill = preview ? 0.40 : 0.52;
-            double minSide = preview ? 4 : 6;
-            if (area / imgArea > minArea && area / imgArea < 0.06
-                    && ratio > 0.5 && ratio < 2.0 && fill > minFill && bw >= minSide && bh >= minSide) {
+            if (area / imgArea > 0.00008 && area / imgArea < 0.06
+                    && ratio > 0.5 && ratio < 2.0 && fill > 0.52 && bw >= 6 && bh >= 6) {
                 cand.add(new double[]{(b[0] + bw / 2.0) * step, (b[1] + bh / 2.0) * step, (bw + bh) / 2.0 * step});
             }
         }
@@ -320,8 +304,7 @@ public class PerspectiveCorrector {
      * 不取"第一个通过"而是全量收集——准确率靠最终择优保证：
      * 真定位组合的目标验证暗比例显著高于干扰组合（真 marker 是实心黑方块）。
      */
-    private static List<ScoredQuad> pickQuad(List<double[]> cand, BufferedImage img, int pageW, int pageH, int darkLine,
-                                             boolean preview) {
+    private static List<ScoredQuad> pickQuad(List<double[]> cand, BufferedImage img, int pageW, int pageH, int darkLine) {
         List<ScoredQuad> out = new ArrayList<>();
         double[][] tgt = targetMarkerCenters(Map.of(), pageW, pageH);
         // 角部象限先验：定位点印在页面四角，拍进照片后必然落在对应角落区域
@@ -362,10 +345,7 @@ public class PerspectiveCorrector {
                             continue;
                         }
                         double[][] srcPts = new double[][]{center(tl), center(tr), center(bl), center(br)};
-                        // 预览小帧缩放+JPEG 压缩后黑块发虚，暗比例只有全分辨率的 1/2~1/3，
-                        // 放宽最低暗比例以免真四角被当成冒充组合拒掉（几何/象限校验仍有效防误检）
-                        double minRatio = preview ? 0.006 : 0.02;
-                        double ratio = targetMatchRatio(img, srcPts, tgt, darkLine, minRatio);
+                        double ratio = targetMatchRatio(img, srcPts, tgt, darkLine);
                         if (ratio < 0) {
                             continue; // 模板四角位置无对应黑方块：冒充组合，排除
                         }
@@ -373,7 +353,7 @@ public class PerspectiveCorrector {
                         // 素加权质心替代，提升定位精度；精修后再验证，取更高分点
                         double[][] ref = refineCenters(img, srcPts,
                                 new double[]{tl[2], tr[2], bl[2], br[2]}, darkLine);
-                        double ratioRef = targetMatchRatio(img, ref, tgt, darkLine, minRatio);
+                        double ratioRef = targetMatchRatio(img, ref, tgt, darkLine);
                         if (ratioRef >= 0 && ratioRef > ratio) {
                             out.add(new ScoredQuad(ratioRef * 2.0 + regularness(tl, tr, bl, br), ref));
                         } else {
@@ -443,8 +423,7 @@ public class PerspectiveCorrector {
      * 无方块的空白角落 <1%。判分精度不受影响：H 由检测到的真四点决定，
      * 打印缩放会在 warp 时自动放大还原。
      */
-    private static double targetMatchRatio(BufferedImage img, double[][] srcPts, double[][] tgt, int darkLine,
-                                           double minRatio) {
+    private static double targetMatchRatio(BufferedImage img, double[][] srcPts, double[][] tgt, int darkLine) {
         double[] h = solveHomography(srcPts, tgt);
         if (h == null) {
             return -1;
@@ -487,7 +466,7 @@ public class PerspectiveCorrector {
             }
             double ratio = dark / (double) total;
             // 四角附近必须能找到黑方块（打印缩放偏移容忍 ±130px）
-            if (ratio < minRatio) {
+            if (ratio < 0.02) {
                 return -1;
             }
             sum += ratio;

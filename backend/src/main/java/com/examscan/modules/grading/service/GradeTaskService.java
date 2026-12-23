@@ -218,6 +218,20 @@ public class GradeTaskService {
         return out;
     }
 
+    /**
+     * 已完成任务确认后移出内存队列：仅移除任务，不删除已入库的阅卷记录。
+     * 供手机拍照页在结果确认后调用，避免已完成的答题卡一直堆在识别队列里。
+     */
+    public boolean ackDone(String taskId) {
+        Job job = jobs.get(taskId);
+        if (job == null) return true;
+        if ("DONE".equals(job.status) || "FAILED".equals(job.status)) {
+            jobs.remove(taskId);
+            return true;
+        }
+        return false;
+    }
+
     private static String infoValue(Job job, String override, String resultKey) {
         if (notBlank(override)) return override;
         Object v = job.result == null ? null : job.result.get(resultKey);

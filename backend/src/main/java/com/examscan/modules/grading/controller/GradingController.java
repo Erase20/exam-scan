@@ -61,6 +61,12 @@ public class GradingController {
         return R.ok(taskService.delete(taskId));
     }
 
+    /** 确认结果后把已完成任务移出识别队列（保留阅卷记录） */
+    @PostMapping("/task/{taskId}/ack")
+    public R<Boolean> taskAck(@PathVariable String taskId) {
+        return R.ok(taskService.ackDone(taskId));
+    }
+
     /** 上传答题卡扫描件并自动阅卷 */
     @PostMapping(value = "/grade", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public R<Map<String, Object>> grade(@RequestPart("file") MultipartFile file,

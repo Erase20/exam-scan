@@ -333,11 +333,11 @@ async function handlePhoto(raw, fromCamera) {
   }
 }
 
-/** 拉取任务列表；新完成的只切结果卡，不弹任何完成提示 */
+/** 拉取任务列表；新完成的切结果卡并移出识别队列（保留阅卷记录），不弹完成提示 */
 async function refreshTasks() {
   const all = await http.get('/grading/tasks')
-  tasks.value = (all || []).map(t => ({ ...t }))
-  for (const t of tasks.value) {
+  const doneAck = []
+  for (const t of (all || [])) {
     if (t.status === 'DONE' && !shownTaskIds.has(t.taskId)) {
       shownTaskIds.add(t.taskId)
       // 修正弹窗打开时不切走当前结果，避免改错记录
@@ -346,8 +346,17 @@ async function refreshTasks() {
         mergeIntoId.value = t.gradeId
       }
       loadRecords()
+      doneAck.push(t.taskId)
     }
   }
+  // 确认后的答题卡记录移出识别队列（仅清任务，不删阅卷记录；记录仍在「已提交」与阅卷记录中）
+  for (const taskId of doneAck) {
+    try { await http.post(`/grading/task/${taskId}/ack`) } catch (e) { /* 队列清失败不影响结果 */ }
+  }
+  // 已确认过的 DONE 任务也不再回显（防止 ack 失败后反复出现在队列）
+  tasks.value = (all || [])
+    .filter(t => !(t.status === 'DONE' && shownTaskIds.has(t.taskId)))
+    .map(t => ({ ...t }))
   return tasks.value
 }
 
