@@ -16,6 +16,14 @@
           </el-select>
           <span style="margin-left:10px;font-size:12px;color:#909399">两种模式均识别姓名/班级/考号</span>
         </el-form-item>
+        <el-form-item v-if="sheetPageCount > 1" label="起始页模板">
+          <el-select v-model="scanPageIdx" style="width:150px">
+            <el-option v-for="i in sheetPageCount" :key="i - 1" :label="`第 ${i} 页`" :value="i - 1" />
+          </el-select>
+          <span style="margin-left:8px;font-size:12px;color:#909399">
+            多页答题卡按选择顺序逐页套用对应页模板
+          </span>
+        </el-form-item>
         <el-form-item>
           <el-upload :auto-upload="false" :limit="10" multiple accept="image/*"
                      :on-change="onPickFile" :on-remove="onRemoveFile">
@@ -494,8 +502,19 @@ import http, { Q_TYPE_LABELS } from '../api'
 
 const route = useRoute(); const router = useRouter()
 const papers = ref([]); const paperId = ref(null); const file = ref(null)
+/** 多页答题卡模板：当前试卷答题卡页数与起始识别页（第几页模板） */
+const sheetPageCount = ref(1); const scanPageIdx = ref(0)
 /** 多页答题卡：一次可选多张扫描件，按选择顺序逐页识别并合并到同一条阅卷记录 */
 const files = ref([])
+watch(paperId, async pid => {
+  scanPageIdx.value = 0
+  sheetPageCount.value = 1
+  if (!pid) return
+  try {
+    const d = await http.get('/answer-sheet/list', { params: { paperId: pid, size: 1 } })
+    sheetPageCount.value = Math.max(1, d?.records?.[0]?.pageCount || 1)
+  } catch { /* 忽略模板页数读取失败 */ }
+})
 const onPickFile = f => {
   files.value.push(f.raw)
   file.value = f.raw // 兼容单页流程的禁用判断
@@ -1112,17 +1131,19 @@ async function showMobileResult(id) {
 async function doGrade() {
   grading.value = true
   try {
-    // 多页答题卡：按选择顺序逐页识别；第 2 页起传 mergeInto，合并到同一条阅卷记录。
-    // 后端会读取每页顶部的机器可读页码标识自动判定页码，无需手动指定顺序。
+    // 多页答题卡：按选择顺序逐页识别，显式传入 pageIndex 套用对应页模板，
+    // 第 2 页起传 mergeInto 合并到同一条阅卷记录（避免沿用第一页模板判分）。
     const list = files.value.length ? files.value : [file.value]
     let merged = null
+    let pageCursor = scanPageIdx.value
     for (const f of list) {
       if (!f) continue
       const fd = new FormData()
       fd.append('file', f)
-      let url = `/grading/grade?paperId=${paperId.value}&mode=${gradeMode.value}`
+      let url = `/grading/grade?paperId=${paperId.value}&mode=${gradeMode.value}&pageIndex=${pageCursor}`
       if (merged?.gradeId != null) url += `&mergeInto=${merged.gradeId}`
       merged = await http.post(url, fd, { headers: { 'Content-Type': 'multipart/form-data' } })
+      pageCursor++
     }
     result.value = merged
     resultPageIdx.value = 0

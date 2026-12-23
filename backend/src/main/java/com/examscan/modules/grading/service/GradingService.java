@@ -158,12 +158,25 @@ public class GradingService {
             }
         }
 
-        // 判定当前扫描图是第几页：显式传入优先，否则读取每页机器可读页码标识
-        int pageIndex = pageIndexParam != null ? pageIndexParam
-                : PerspectiveCorrector.detectPage(norm, layout);
-        if (pageIndex < 0) {
-            pageIndex = 0;
+        // 判定当前扫描图是第几页，从而选用对应页的答题卡模板（cells）识别：
+        // 1) 显式传入优先（前端「继续扫描下一页」会按待扫页序传入）；
+        // 2) 合并到已有记录的后续页：按「尚未扫描的下一页」模板识别，
+        //    避免页码标识拍照识别失败时一直沿用第一页模板；
+        // 3) 其余读取每页顶部机器可读页码标识。
+        int pageCount = sheetPageCount(sheet);
+        int expectedNext = mergeInto != null ? nextUnscannedPage(mergeInto, pageCount) : -1;
+        int pageIndex;
+        if (pageIndexParam != null) {
+            pageIndex = pageIndexParam;
+        } else if (expectedNext >= 0) {
+            pageIndex = expectedNext;
+        } else {
+            pageIndex = PerspectiveCorrector.detectPage(norm, layout);
         }
+        if (pageIndex < 0) pageIndex = 0;
+        if (pageIndex >= pageCount) pageIndex = pageCount - 1;
+        log.info("阅卷页模板 paperId={} sheetId={} 第 {}/{} 页（显式={}，归并目标={}，期望下一页={}）",
+                paperId, sheet.getId(), pageIndex + 1, pageCount, pageIndexParam, mergeInto, expectedNext);
         // 只处理属于当前页的题，并把全局 y 坐标减去 pageIndex*pageH，
         // 使涂点/作答框落在校正后的单页图范围内（否则第二页及以后的题会判到图外）
         List<?> cells = pageCellsOf(layout, pageIndex, pageH);
@@ -371,6 +384,7 @@ public class GradingService {
                         prev.add((Map<String, Object>) o);
                     }
                     prev.addAll(details);
+                    sortDetailsByPaperOrder(prev, existing.getPaperId());
                     existing.setDetailJson(json.writeValueAsString(prev));
                     BigDecimal objSum = BigDecimal.ZERO, subjSum = BigDecimal.ZERO;
                     for (Map<String, Object> d : prev) {
@@ -504,32 +518,46 @@ public class GradingService {
         return 1;
     }
 
-    /** 已保存的各页信息（含每页各大题得分） */
-    private List<Map<String, Object>> pageInfos(GradeSheet gs, List<Map<String, Object>> details) {
-        List<Map<String, Object>> out = new ArrayList<>();
+    /** 读取已保存的各页 0-based 页码（升序） */
+    private List<Integer> scannedPageIndices(Long gradeId) {
+        List<Integer> pages = new ArrayList<>();
         try {
             Path dir = Paths.get(storageRoot, "grade");
-            if (!Files.isDirectory(dir)) return out;
-            List<Integer> pages = new ArrayList<>();
+            if (!Files.isDirectory(dir)) return pages;
             try (var stream = Files.list(dir)) {
                 stream.map(p -> p.getFileName().toString())
-                        .filter(n -> n.startsWith(gs.getId() + "-p") && n.endsWith(".jpg"))
+                        .filter(n -> n.startsWith(gradeId + "-p") && n.endsWith(".jpg"))
                         .forEach(n -> {
-                            String mid = n.substring((gs.getId() + "-p").length(), n.length() - 4);
+                            String mid = n.substring((gradeId + "-p").length(), n.length() - 4);
                             if (mid.matches("\\d+")) pages.add(Integer.parseInt(mid));
                         });
             }
             Collections.sort(pages);
-            for (int p : pages) {
-                Map<String, Object> m = new LinkedHashMap<>();
-                m.put("pageIndex", p);
-                m.put("image", "/api/grading/" + gs.getId() + "/page/" + p + "/image");
-                m.put("normImage", "/api/grading/" + gs.getId() + "/page/" + p + "/norm");
-                m.put("sectionScores", sectionScoresOf(details, p));
-                out.add(m);
-            }
         } catch (Exception e) {
-            log.warn("读取多页答题卡信息失败: {}", e.getMessage());
+            log.warn("读取多页答题卡页码失败: {}", e.getMessage());
+        }
+        return pages;
+    }
+
+    /** 合并后续页时，返回该生尚未扫描的最小页码；全部扫完时返回 pageCount-1 */
+    private int nextUnscannedPage(Long gradeId, int pageCount) {
+        Set<Integer> scanned = new HashSet<>(scannedPageIndices(gradeId));
+        for (int i = 0; i < pageCount; i++) {
+            if (!scanned.contains(i)) return i;
+        }
+        return Math.max(0, pageCount - 1);
+    }
+
+    /** 已保存的各页信息（含每页各大题得分） */
+    private List<Map<String, Object>> pageInfos(GradeSheet gs, List<Map<String, Object>> details) {
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (int p : scannedPageIndices(gs.getId())) {
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("pageIndex", p);
+            m.put("image", "/api/grading/" + gs.getId() + "/page/" + p + "/image");
+            m.put("normImage", "/api/grading/" + gs.getId() + "/page/" + p + "/norm");
+            m.put("sectionScores", sectionScoresOf(details, p));
+            out.add(m);
         }
         return out;
     }
@@ -567,6 +595,23 @@ public class GradingService {
         return out;
     }
 
+    /** 按试卷大题/卷内顺序（sectionNo、sortNo）排序明细，保证多页合并后结果仍按试卷顺序展示 */
+    private void sortDetailsByPaperOrder(List<Map<String, Object>> details, Long paperId) {
+        if (details == null || details.size() < 2 || paperId == null) return;
+        List<PaperItem> items = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
+                .eq(PaperItem::getPaperId, paperId)
+                .orderByAsc(PaperItem::getSectionNo)
+                .orderByAsc(PaperItem::getSortNo));
+        Map<Long, Integer> rank = new HashMap<>();
+        for (int i = 0; i < items.size(); i++) rank.put(items.get(i).getId(), i);
+        details.sort(Comparator.comparingInt(d -> {
+            Object pid = d.get("paperItemId");
+            Long id = pid instanceof Number n ? n.longValue()
+                    : (pid == null ? null : Long.valueOf(String.valueOf(pid)));
+            return rank.getOrDefault(id, Integer.MAX_VALUE);
+        }));
+    }
+
     private Map<String, Object> gradeOut(GradeSheet gs, List<Map<String, Object>> details, boolean useOcr,
                                          boolean inLibrary, AnswerSheet sheet, int pageIndex) {
         Map<String, Object> out = new LinkedHashMap<>();
@@ -584,6 +629,7 @@ public class GradingService {
         out.put("objectiveScore", gs.getObjectiveScore());
         out.put("totalScore", gs.getTotalScore());
         out.put("fullScore", gs.getFullScore());
+        sortDetailsByPaperOrder(details, gs.getPaperId());
         out.put("details", details);
 
         List<Map<String, Object>> pages = pageInfos(gs, details);
@@ -863,6 +909,7 @@ public class GradingService {
                     }
                 }
             }
+            sortDetailsByPaperOrder(details, gs.getPaperId());
             out.put("details", details);
         } catch (Exception e) {
             out.put("details", List.of());
