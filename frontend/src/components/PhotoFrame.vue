@@ -250,7 +250,7 @@ async function openCamera() {
 /** 实时取景时周期检测四角定位点，线框上打点显示锁定状态 */
 function startDetect() {
   stopDetect()
-  detectTimer = setInterval(doDetect, 1500)
+  detectTimer = setInterval(doDetect, 1000)
   doDetect()
 }
 
@@ -261,12 +261,14 @@ async function doDetect() {
   updateCamFrame()
   detecting = true
   try {
-    const scale = Math.min(1, 700 / Math.max(v.videoWidth, v.videoHeight))
+    // 预览帧提高分辨率与质量：黑方块像素更多、边缘更实，实时锁定更稳（不增加误检，
+    // 几何校验与目标位置验证仍与正式裁切一致）。仅用于取景检测，正式拍摄另按 2000px 编码。
+    const scale = Math.min(1, 1200 / Math.max(v.videoWidth, v.videoHeight))
     const c = document.createElement('canvas')
     c.width = Math.max(1, Math.round(v.videoWidth * scale))
     c.height = Math.max(1, Math.round(v.videoHeight * scale))
     c.getContext('2d').drawImage(v, 0, 0, c.width, c.height)
-    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.7))
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85))
     if (!blob) return
     const fd = new FormData()
     fd.append('file', blob, 'frame.jpg')

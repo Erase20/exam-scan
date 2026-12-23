@@ -65,7 +65,16 @@ public class PerspectiveCorrector {
 
     /** 实时取景用：只返回 TL/TR/BL/BR 四点（原图像素坐标），未找到返回 null */
     public static double[][] detectMarkers(BufferedImage src, int pageW, int pageH) {
-        return findMarkerCenters(trimToSinglePage(src, pageW, pageH), pageW, pageH);
+        return findMarkerCenters(trimToSinglePage(src, pageW, pageH), pageW, pageH, false);
+    }
+
+    /**
+     * 实时取景预览专用：相比正式裁切放宽候选门限与阈值轮次，让小帧/略虚/淡印也能更快锁定。
+     * 几何校验与目标位置验证完全沿用严格逻辑，不会把卷面涂点群误锁为四角；
+     * 正式 auto-crop 与判分仍走 detectMarkers/findMarkerCenters 的严格参数，精度不受影响。
+     */
+    public static double[][] detectMarkersPreview(BufferedImage src, int pageW, int pageH) {
+        return findMarkerCenters(trimToSinglePage(src, pageW, pageH), pageW, pageH, true);
     }
 
     /**
@@ -144,6 +153,10 @@ public class PerspectiveCorrector {
      *     选第一个通过校验的组合，避免单一极值候选被干扰块顶掉。
      */
     private static double[][] findMarkerCenters(BufferedImage img, int pageW, int pageH) {
+        return findMarkerCenters(img, pageW, pageH, false);
+    }
+
+    private static double[][] findMarkerCenters(BufferedImage img, int pageW, int pageH, boolean preview) {
         int w = img.getWidth(), h = img.getHeight();
         // 降采样加速（每 2 像素取 1）
         int step = Math.max(1, Math.min(w, h) / 1200);
@@ -163,16 +176,21 @@ public class PerspectiveCorrector {
         // 扫描 110~170 中段 + Otsu。准确率不靠"先到先得"：全部轮次的合格组合
         // 统一收集评分，最终取总分最高的组合（目标验证强度 + 几何规整度）。
         int otsuT = otsu(hist, sw * sh);
-        int[] thresholds = unique(new int[]{110, 120, 130, 140, 150, 160, 170, otsuT, otsuT - 25, otsuT + 25});
+        // 预览模式多扫几个更低阈值（90/100），覆盖暗光/浅印/小帧下偏灰的 marker；
+        // 正式模式不变，避免高阈值轮引入阴影干扰。
+        int[] thresholds = preview
+                ? unique(new int[]{90, 100, 110, 120, 130, 140, 150, 160, 170, otsuT, otsuT - 25, otsuT + 25})
+                : unique(new int[]{110, 120, 130, 140, 150, 160, 170, otsuT, otsuT - 25, otsuT + 25});
         for (int threshold : thresholds) {
-            List<double[]> cand = collectCandidates(gray, threshold, sw, sh, step);
+            List<double[]> cand = collectCandidates(gray, threshold, sw, sh, step, preview);
             if (cand.size() < 4) {
                 log.info("定位标记不足（{} 个, 阈值 {}）", cand.size(), threshold);
                 continue;
             }
             // 验证时的暗判定线用图自身 Otsu 阈值：印刷不清晰的 marker 灰度偏浅
             // （150~190），固定 g<140 会把"正确的四角组合"误杀。
-            List<ScoredQuad> quads = pickQuad(cand, img, pageW, pageH, Math.min(otsuT, 170));
+            // 预览模式放宽到 185，让淡印小帧也能通过目标位置验证。
+            List<ScoredQuad> quads = pickQuad(cand, img, pageW, pageH, Math.min(otsuT, preview ? 185 : 170));
             if (quads.isEmpty()) {
                 continue;
             }
@@ -195,6 +213,10 @@ public class PerspectiveCorrector {
 
     /** 按阈值二值化后提取方块候选（连通域 BFS + 形状过滤），坐标为原图像素 */
     private static List<double[]> collectCandidates(int[] gray, int threshold, int sw, int sh, int step) {
+        return collectCandidates(gray, threshold, sw, sh, step, false);
+    }
+
+    private static List<double[]> collectCandidates(int[] gray, int threshold, int sw, int sh, int step, boolean preview) {
         boolean[] dark = new boolean[sw * sh];
         for (int i = 0; i < dark.length; i++) {
             dark[i] = gray[i] < threshold;
@@ -249,8 +271,13 @@ public class PerspectiveCorrector {
             // fill 0.52、bw 6：印刷不清晰的 marker 边缘断续/发虚，与阴影粘连时
             // 填充率会掉到 0.5x；实时取景 700px 小帧里 marker 仅 ~17px。
             // 过严会漏检真定位点，误检由几何校验+目标验证+评分择优兜底。
-            if (area / imgArea > 0.00008 && area / imgArea < 0.06
-                    && ratio > 0.5 && ratio < 2.0 && fill > 0.52 && bw >= 6 && bh >= 6) {
+            // 预览模式放宽面积/填充率/最小边长：小帧下 marker 仅十几像素且经 JPEG 压缩，
+            // 边缘发虚会让填充率掉到 0.5x、bbox 缩到 4~5px，过严会误杀真定位点。
+            double minArea = preview ? 0.00003 : 0.00008;
+            double minFill = preview ? 0.40 : 0.52;
+            double minSide = preview ? 4 : 6;
+            if (area / imgArea > minArea && area / imgArea < 0.06
+                    && ratio > 0.5 && ratio < 2.0 && fill > minFill && bw >= minSide && bh >= minSide) {
                 cand.add(new double[]{(b[0] + bw / 2.0) * step, (b[1] + bh / 2.0) * step, (bw + bh) / 2.0 * step});
             }
         }

@@ -87,7 +87,7 @@ public class CameraController {
         }
         double[][] pts;
         try {
-            pts = PerspectiveCorrector.detectMarkers(img, PAGE_W, PAGE_H);
+            pts = PerspectiveCorrector.detectMarkersPreview(img, PAGE_W, PAGE_H);
         } catch (Exception e) {
             pts = null;
         }
