@@ -24,6 +24,9 @@ import java.util.Map;
 @Slf4j
 public class PerspectiveCorrector {
 
+    /** 四边缩放一致性惩罚系数：同一张卡的四条边应处于近似相同的缩放场 */
+    private static final double EDGE_SCALE_PENALTY = 2.0;
+
     /** 目标图中定位标记的中心坐标（与模板一致） */
     public static BufferedImage normalize(BufferedImage src, int pageW, int pageH, Map<?, ?> layout) {
         src = trimToSinglePage(src, pageW, pageH);
@@ -31,6 +34,12 @@ public class PerspectiveCorrector {
             double[][] tgt = targetMarkerCenters(layout, pageW, pageH);
             double[][] srcPts = findMarkerCenters(src, pageW, pageH);
             if (srcPts != null) {
+                // 相机端已按四角裁切成标准页时不再施加第二次单应变换：
+                // 检测噪声（1~3px）会被放大成轻微剪切，且再 warp 一次纯属重复重采样。
+                if (alreadyNormalized(srcPts, tgt, src.getWidth(), src.getHeight(), pageW, pageH)) {
+                    log.info("已是标准校正页，跳过二次透视校正");
+                    return scaleFit(src, pageW, pageH);
+                }
                 double[] h = solveHomography(srcPts, tgt);
                 if (h != null) {
                     BufferedImage out = warp(src, pageW, pageH, h);
@@ -44,6 +53,20 @@ public class PerspectiveCorrector {
             log.warn("透视校正异常，降级为等比缩放: {}", e.getMessage());
         }
         return scaleFit(src, pageW, pageH);
+    }
+
+    /** 四角是否已落在「目标模板按比例缩放到本图」的标准位置（容差 1.5% 短边） */
+    private static boolean alreadyNormalized(double[][] srcPts, double[][] tgt,
+                                             int sw, int sh, int pageW, int pageH) {
+        double tol = Math.max(6, Math.min(sw, sh) * 0.015);
+        for (int k = 0; k < 4; k++) {
+            double ex = tgt[k][0] * sw / (double) pageW;
+            double ey = tgt[k][1] * sh / (double) pageH;
+            if (Math.abs(srcPts[k][0] - ex) > tol || Math.abs(srcPts[k][1] - ey) > tol) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -300,9 +323,9 @@ public class PerspectiveCorrector {
     }
 
     /**
-     * 每角取前 4 个候选，枚举全部组合，返回所有通过「几何校验 + 目标位置验证」的组合及其评分。
+     * 每角取前 4 个候选，枚举全部组合，返回所有通过「几何校验 + 四角黑方块验证」的组合及其评分。
      * 不取"第一个通过"而是全量收集——准确率靠最终择优保证：
-     * 真定位组合的目标验证暗比例显著高于干扰组合（真 marker 是实心黑方块）。
+     * 四角暗比例、几何规整度、四边缩放一致性共同决定，避免密集涂点区抬高低质量组合。
      */
     private static List<ScoredQuad> pickQuad(List<double[]> cand, BufferedImage img, int pageW, int pageH, int darkLine) {
         List<ScoredQuad> out = new ArrayList<>();
@@ -345,20 +368,22 @@ public class PerspectiveCorrector {
                             continue;
                         }
                         double[][] srcPts = new double[][]{center(tl), center(tr), center(bl), center(br)};
-                        double ratio = targetMatchRatio(img, srcPts, tgt, darkLine);
+                        double[] sizes = new double[]{tl[2], tr[2], bl[2], br[2]};
+                        double ratio = targetMatchRatio(img, srcPts, tgt, sizes, darkLine);
                         if (ratio < 0) {
                             continue; // 模板四角位置无对应黑方块：冒充组合，排除
                         }
                         // 质心精修：淡印/断续 marker 的连通域中心有偏差，用局部暗像
                         // 素加权质心替代，提升定位精度；精修后再验证，取更高分点
-                        double[][] ref = refineCenters(img, srcPts,
-                                new double[]{tl[2], tr[2], bl[2], br[2]}, darkLine);
-                        double ratioRef = targetMatchRatio(img, ref, tgt, darkLine);
-                        if (ratioRef >= 0 && ratioRef > ratio) {
-                            out.add(new ScoredQuad(ratioRef * 2.0 + regularness(tl, tr, bl, br), ref));
-                        } else {
-                            out.add(new ScoredQuad(ratio * 2.0 + regularness(tl, tr, bl, br), srcPts));
-                        }
+                        double[][] ref = refineCenters(img, srcPts, sizes, darkLine);
+                        double ratioRef = targetMatchRatio(img, ref, tgt, sizes, darkLine);
+                        // 四边缩放一致性作为软惩罚而非硬门槛：大角度真透视四边本来就不等长，
+                        // 硬收紧会误杀；但「部分真角+部分卷面涂点块」拼出的四边形远近差明显更大
+                        //（真实样本真组合 ~1.01，伪组合 1.26~1.36），惩罚足以扭转评分倒置。
+                        double score = Math.max(ratio, ratioRef >= 0 ? ratioRef : ratio)
+                                + regularness(tl, tr, bl, br)
+                                - EDGE_SCALE_PENALTY * (sMax / sMin - 1.0);
+                        out.add(new ScoredQuad(score, ratioRef >= 0 && ratioRef > ratio ? ref : srcPts));
                     }
                 }
             }
@@ -413,17 +438,19 @@ public class PerspectiveCorrector {
     }
 
     /**
-     * 目标位置验证（返回四角平均暗比例，-1 表示不合格）：按 4 点解单应矩阵，
-     * 检查源图中模板 4 个 marker 位置附近是否确有黑方块。
+     * 四角黑方块验证（返回四角平均暗比例，-1 表示不合格）：按 4 点解单应矩阵，
+     * 确认变换有效后，在源图各候选点周围按「该方块自身尺寸」开窗统计暗比例。
      *
-     * 区域验证而非精确点位：打印机"适应页面"会把整卡缩放 95% 左右，定位点
-     * 中心相对模板位置偏移可达 70px+；旧版 ±12px 精确邻域会把这个正确组合
-     * 整个拒掉（拍得再正也失败的真凶之一）。现在每角在 tgt ±130px 区域
-     * 稀疏采样统计暗比例——真 marker 居中时占 6%+，偏移后 2~4%，
-     * 无方块的空白角落 <1%。判分精度不受影响：H 由检测到的真四点决定，
-     * 打印缩放会在 warp 时自动放大还原。
+     * 尺度无关是关键：旧版在目标坐标系用固定 ±130px 窗口反投影采样，窗口大小随
+     * 组合缩放系数变化——由标题字块/涂点拼出的「小四边形」窗口更小、又落在涂写
+     * 密集区，暗比例反而比真四角高约 2 倍（实测 0.188 vs 0.079），再乘 2 权重
+     * 就会压过真四角更优的几何规整度，导致按伪四点拉正出歪斜页。
+     * 现在窗口半径取检测到的方块尺寸（源图像素），跨拍摄距离/缩放可直接比较：
+     * 实心方块居中时约占 25%，空白角 <1%。打印"适应页面"的缩放由 H 自动还原，
+     * 不影响判分精度。
      */
-    private static double targetMatchRatio(BufferedImage img, double[][] srcPts, double[][] tgt, int darkLine) {
+    private static double targetMatchRatio(BufferedImage img, double[][] srcPts, double[][] tgt,
+                                           double[] sizes, int darkLine) {
         double[] h = solveHomography(srcPts, tgt);
         if (h == null) {
             return -1;
@@ -434,26 +461,33 @@ public class PerspectiveCorrector {
             return -1;
         }
         int sw = img.getWidth(), sh = img.getHeight();
+        int[] tmp = new int[sw];
         double sum = 0;
-        for (double[] t : tgt) {
+        for (int k = 0; k < tgt.length; k++) {
+            double[] t = tgt[k];
+            // 目标坐标（2480×3508）须经 inv 映射到源图坐标再判越界；不能拿目标坐标
+            // 直接与 sw/sh 比较，否则预览取景帧缩小后（如 900×1200）四角全越界而
+            // total=0，实时取景永远无法锁定四角。
+            double denom = inv[6] * t[0] + inv[7] * t[1] + inv[8];
+            if (Math.abs(denom) < 1e-10) {
+                return -1;
+            }
+            double mx = (inv[0] * t[0] + inv[1] * t[1] + inv[2]) / denom;
+            double my = (inv[3] * t[0] + inv[4] * t[1] + inv[5]) / denom;
+            if (mx < 0 || my < 0 || mx >= sw || my >= sh) {
+                return -1;
+            }
+            // 源图空间 11×11 稀疏采样，窗口半径随候选方块尺寸变化，保持与旧版同量级开销
+            double r = Math.max(8, sizes[k]);
+            double step = r / 5.0;
             int dark = 0, total = 0;
-            for (int dy = -130; dy <= 130; dy += 26) {
-                for (int dx = -130; dx <= 130; dx += 26) {
-                    int x = (int) t[0] + dx, y = (int) t[1] + dy;
-                    double denom = inv[6] * x + inv[7] * y + inv[8];
-                    if (Math.abs(denom) < 1e-10) {
-                        continue;
-                    }
-                    // x,y 是目标坐标系（2480×3508）的采样点，须先经 inv 映射到源图坐标，
-                    // 再按源图尺寸判断越界；不能再拿目标坐标直接与 sw/sh 比较——
-                    // 否则预览取景帧缩小后（如 900×1200）所有目标坐标都会超出源图宽高而 total=0，
-                    // 导致实时取景永远无法锁定四角。
-                    double sx = (inv[0] * x + inv[1] * y + inv[2]) / denom;
-                    double sy = (inv[3] * x + inv[4] * y + inv[5]) / denom;
+            for (int iy = -5; iy <= 5; iy++) {
+                for (int ix = -5; ix <= 5; ix++) {
+                    double sx = srcPts[k][0] + ix * step, sy = srcPts[k][1] + iy * step;
                     if (sx < 0 || sy < 0 || sx >= sw - 1 || sy >= sh - 1) {
                         continue;
                     }
-                    int rgb = sampleBilinear(img, sx, sy, new int[sw]);
+                    int rgb = sampleBilinear(img, sx, sy, tmp);
                     int g = (((rgb >> 16) & 0xFF) * 299 + ((rgb >> 8) & 0xFF) * 587 + (rgb & 0xFF) * 114) / 1000;
                     total++;
                     if (g < darkLine) {
@@ -465,9 +499,8 @@ public class PerspectiveCorrector {
                 return -1;
             }
             double ratio = dark / (double) total;
-            // 四角附近必须能找到黑方块（打印缩放偏移容忍 ±130px）
             if (ratio < 0.02) {
-                return -1;
+                return -1; // 该角落没有实心黑方块：冒充组合
             }
             sum += ratio;
         }
