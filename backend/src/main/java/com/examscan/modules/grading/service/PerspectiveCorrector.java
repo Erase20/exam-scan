@@ -190,7 +190,7 @@ public class PerspectiveCorrector {
             // 验证时的暗判定线用图自身 Otsu 阈值：印刷不清晰的 marker 灰度偏浅
             // （150~190），固定 g<140 会把"正确的四角组合"误杀。
             // 预览模式放宽到 185，让淡印小帧也能通过目标位置验证。
-            List<ScoredQuad> quads = pickQuad(cand, img, pageW, pageH, Math.min(otsuT, preview ? 185 : 170));
+            List<ScoredQuad> quads = pickQuad(cand, img, pageW, pageH, Math.min(otsuT, preview ? 185 : 170), preview);
             if (quads.isEmpty()) {
                 continue;
             }
@@ -293,7 +293,8 @@ public class PerspectiveCorrector {
      * 不取"第一个通过"而是全量收集——准确率靠最终择优保证：
      * 真定位组合的目标验证暗比例显著高于干扰组合（真 marker 是实心黑方块）。
      */
-    private static List<ScoredQuad> pickQuad(List<double[]> cand, BufferedImage img, int pageW, int pageH, int darkLine) {
+    private static List<ScoredQuad> pickQuad(List<double[]> cand, BufferedImage img, int pageW, int pageH, int darkLine,
+                                             boolean preview) {
         List<ScoredQuad> out = new ArrayList<>();
         double[][] tgt = targetMarkerCenters(Map.of(), pageW, pageH);
         // 角部象限先验：定位点印在页面四角，拍进照片后必然落在对应角落区域
@@ -334,7 +335,10 @@ public class PerspectiveCorrector {
                             continue;
                         }
                         double[][] srcPts = new double[][]{center(tl), center(tr), center(bl), center(br)};
-                        double ratio = targetMatchRatio(img, srcPts, tgt, darkLine);
+                        // 预览小帧缩放+JPEG 压缩后黑块发虚，暗比例只有全分辨率的 1/2~1/3，
+                        // 放宽最低暗比例以免真四角被当成冒充组合拒掉（几何/象限校验仍有效防误检）
+                        double minRatio = preview ? 0.006 : 0.02;
+                        double ratio = targetMatchRatio(img, srcPts, tgt, darkLine, minRatio);
                         if (ratio < 0) {
                             continue; // 模板四角位置无对应黑方块：冒充组合，排除
                         }
@@ -342,7 +346,7 @@ public class PerspectiveCorrector {
                         // 素加权质心替代，提升定位精度；精修后再验证，取更高分点
                         double[][] ref = refineCenters(img, srcPts,
                                 new double[]{tl[2], tr[2], bl[2], br[2]}, darkLine);
-                        double ratioRef = targetMatchRatio(img, ref, tgt, darkLine);
+                        double ratioRef = targetMatchRatio(img, ref, tgt, darkLine, minRatio);
                         if (ratioRef >= 0 && ratioRef > ratio) {
                             out.add(new ScoredQuad(ratioRef * 2.0 + regularness(tl, tr, bl, br), ref));
                         } else {
@@ -412,7 +416,8 @@ public class PerspectiveCorrector {
      * 无方块的空白角落 <1%。判分精度不受影响：H 由检测到的真四点决定，
      * 打印缩放会在 warp 时自动放大还原。
      */
-    private static double targetMatchRatio(BufferedImage img, double[][] srcPts, double[][] tgt, int darkLine) {
+    private static double targetMatchRatio(BufferedImage img, double[][] srcPts, double[][] tgt, int darkLine,
+                                           double minRatio) {
         double[] h = solveHomography(srcPts, tgt);
         if (h == null) {
             return -1;
@@ -429,15 +434,19 @@ public class PerspectiveCorrector {
             for (int dy = -130; dy <= 130; dy += 26) {
                 for (int dx = -130; dx <= 130; dx += 26) {
                     int x = (int) t[0] + dx, y = (int) t[1] + dy;
-                    if (x < 0 || y < 0 || x >= sw || y >= sh) {
-                        continue;
-                    }
                     double denom = inv[6] * x + inv[7] * y + inv[8];
                     if (Math.abs(denom) < 1e-10) {
                         continue;
                     }
+                    // x,y 是目标坐标系（2480×3508）的采样点，须先经 inv 映射到源图坐标，
+                    // 再按源图尺寸判断越界；不能再拿目标坐标直接与 sw/sh 比较——
+                    // 否则预览取景帧缩小后（如 900×1200）所有目标坐标都会超出源图宽高而 total=0，
+                    // 导致实时取景永远无法锁定四角。
                     double sx = (inv[0] * x + inv[1] * y + inv[2]) / denom;
                     double sy = (inv[3] * x + inv[4] * y + inv[5]) / denom;
+                    if (sx < 0 || sy < 0 || sx >= sw - 1 || sy >= sh - 1) {
+                        continue;
+                    }
                     int rgb = sampleBilinear(img, sx, sy, new int[sw]);
                     int g = (((rgb >> 16) & 0xFF) * 299 + ((rgb >> 8) & 0xFF) * 587 + (rgb & 0xFF) * 114) / 1000;
                     total++;
@@ -451,7 +460,7 @@ public class PerspectiveCorrector {
             }
             double ratio = dark / (double) total;
             // 四角附近必须能找到黑方块（打印缩放偏移容忍 ±130px）
-            if (ratio < 0.02) {
+            if (ratio < minRatio) {
                 return -1;
             }
             sum += ratio;
