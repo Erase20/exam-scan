@@ -78,6 +78,54 @@ public class CameraController {
         }
     }
 
+    /**
+     * 按前端跟踪到的四角坐标直接裁切（所见即所得，不重新检测定位点）。
+     * points 格式：TLx,TLy;TRx,TRy;BLx,BLy;BRx,BRy（相对 file 原图像素）。
+     */
+    @PostMapping("/crop-points")
+    public ResponseEntity<?> cropPoints(@RequestParam("file") MultipartFile file,
+                                        @RequestParam("points") String points) {
+        BufferedImage img = read(file);
+        if (img == null) {
+            return ResponseEntity.badRequest().body(Map.of("message", "无法读取图片"));
+        }
+        double[][] pts;
+        try {
+            String[] quads = points.split(";");
+            if (quads.length != 4) throw new IllegalArgumentException("需要 4 个点");
+            pts = new double[4][2];
+            for (int i = 0; i < 4; i++) {
+                String[] xy = quads[i].split(",");
+                pts[i][0] = Double.parseDouble(xy[0].trim());
+                pts[i][1] = Double.parseDouble(xy[1].trim());
+            }
+        } catch (Exception e) {
+            return ResponseEntity.badRequest().body(Map.of("message", "定位点坐标格式错误"));
+        }
+        if (tooCloseToEdge(pts, img.getWidth(), img.getHeight())) {
+            return ResponseEntity.status(422).body(Map.of("message", "定位点贴边，请后退让四角完整入镜后重拍"));
+        }
+        BufferedImage out;
+        try {
+            out = PerspectiveCorrector.cropByPoints(img, pts, PAGE_W, PAGE_H);
+        } catch (Exception e) {
+            return ResponseEntity.status(422).body(Map.of("message", "按定位点校正失败: " + e.getMessage()));
+        }
+        if (out == null) {
+            return ResponseEntity.status(422).body(Map.of("message", "四角定位点不合法，请重新对准后重试"));
+        }
+        try {
+            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+            ImageIO.write(out, "jpg", bos);
+            return ResponseEntity.ok()
+                    .contentType(MediaType.IMAGE_JPEG)
+                    .header("X-Auto-Crop", "points")
+                    .body(bos.toByteArray());
+        } catch (Exception e) {
+            return ResponseEntity.status(500).body(Map.of("message", "图片编码失败"));
+        }
+    }
+
     /** 实时取景：只检测四角定位点，用于相机界面显示「已锁定点位」状态 */
     @PostMapping("/detect")
     public R<Map<String, Object>> detect(@RequestParam("file") MultipartFile file) {

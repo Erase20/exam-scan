@@ -14,10 +14,16 @@
           <span class="pf-corner bl"></span><span class="pf-corner br"></span>
           <span class="pf-mid h"></span><span class="pf-mid v"></span>
         </div>
-        <span v-for="(p, i) in markerDots" :key="i" class="pf-dot" :style="p"></span>
+        <!-- 四点动态跟踪：绿点 + 连线四边形，所见即所得 -->
+        <svg v-if="markerPoly" class="pf-quad" viewBox="0 0 100 100" preserveAspectRatio="none">
+          <polygon :points="markerPoly" />
+        </svg>
+        <span v-for="(p, i) in markerDots" :key="i" class="pf-dot" :style="{ left: p.x + '%', top: p.y + '%' }"></span>
         <div class="pf-cam-hint" :class="{ locked: !!markers && !edgeWarn, edge: edgeWarn }">
           {{ edgeWarn ? '⚠️ 定位点贴着画面边缘，继续拍会把缺失部分放大，请后退让整张卡连同四角完整入镜'
-             : markers ? '✓ 已锁定四角定位点，拍摄后将自动校正裁切' : hint }}
+             : autoStable ? '✓ 四角已跟踪到位，正在自动裁切…'
+             : markers ? `✓ 绿点跟踪四角定位点（已稳定 ${stableCount}/${stableNeed}），稍后自动裁切`
+             : hint }}
         </div>
       </div>
     </div>
@@ -71,7 +77,9 @@
 
     <div class="pf-bar">
       <template v-if="stage === 'camera'">
-        <button class="pf-btn primary" type="button" :disabled="requireMarkers && (!markers || edgeWarn)" @click="captureFrame">📸 拍摄（自动裁切）</button>
+        <button class="pf-btn primary" type="button" :disabled="requireMarkers && (!markers || edgeWarn)" @click="captureFrame">📸 立即裁切</button>
+        <button v-if="autoEnabled && requireMarkers" class="pf-btn" type="button" @click="autoEnabled = false">暂停自动</button>
+        <button v-else-if="requireMarkers" class="pf-btn" type="button" @click="resumeAuto">恢复自动跟踪</button>
         <button class="pf-btn" type="button" @click="toFallback">改用系统相机</button>
       </template>
       <template v-else-if="stage === 'fallback'">
@@ -109,6 +117,8 @@ const props = defineProps({
   aspect: { type: Number, default: 0.707 },
   // false 表示没有定位点也自动使用整图（拍照传卷等普通试卷场景）
   requireMarkers: { type: Boolean, default: true },
+  // true 表示四角绿点稳定跟踪到位后自动按跟踪点裁切（无需手动点拍摄）
+  autoCrop: { type: Boolean, default: true },
 })
 const emit = defineEmits(['update:modelValue', 'confirm'])
 
@@ -129,8 +139,16 @@ const stagePx = ref({ w: 320, h: 452 })
 const qualityWarn = ref('')
 const edgeWarn = ref(false)   // 定位点贴边：继续校正只会放大已裁掉的部分
 const cropError = ref('')     // 自动裁切失败的具体原因
-const markers = ref(null)
-const markerDots = ref([])
+const markers = ref(null)       // 当前检测到的 4 个绿点（帧内像素坐标）
+const markerDots = ref([])      // 绿点显示位置（百分比）
+const markerPoly = ref('')      // 四点连线四边形（SVG polygon points）
+const autoEnabled = ref(props.autoCrop)
+const stableCount = ref(0)      // 连续稳定检测到四点的次数
+const autoStable = ref(false)   // 已跟踪到位，正在自动裁切
+const stableNeed = 3            // 连续 N 次稳定即自动裁切
+let lastPts = null
+let lastFrameBlob = null
+let cropInFlight = false
 
 let stream = null
 let cameraSeq = 0
@@ -197,9 +215,19 @@ function cleanup() {
   qualityWarn.value = ''
   edgeWarn.value = false
   cropError.value = ''
+  resetTracking()
+  stage.value = 'fallback'
+}
+
+function resetTracking() {
   markers.value = null
   markerDots.value = []
-  stage.value = 'fallback'
+  markerPoly.value = ''
+  stableCount.value = 0
+  autoStable.value = false
+  lastPts = null
+  lastFrameBlob = null
+  cropInFlight = false
 }
 
 watch(() => props.modelValue, async v => {
@@ -250,19 +278,27 @@ async function openCamera() {
 /** 实时取景时周期检测四角定位点，线框上打点显示锁定状态 */
 function startDetect() {
   stopDetect()
-  detectTimer = setInterval(doDetect, 1000)
+  detectTimer = setInterval(doDetect, 500)
   doDetect()
 }
 
+/** 四点相对上一帧是否稳定（归一化位移 < 1.5%，容忍手轻微抖动） */
+function ptsStable(pts, prev) {
+  if (!prev || prev.length !== pts.length) return false
+  for (let i = 0; i < pts.length; i++) {
+    if (Math.hypot(pts[i].x - prev[i].x, pts[i].y - prev[i].y) > 18) return false
+  }
+  return true
+}
+
 async function doDetect() {
-  if (detecting || stage.value !== 'camera') return
+  if (detecting || cropInFlight || stage.value !== 'camera') return
   const v = videoEl.value
   if (!v || !v.videoWidth) return
   updateCamFrame()
   detecting = true
   try {
-    // 预览帧提高分辨率与质量：黑方块像素更多、边缘更实，实时锁定更稳（不增加误检，
-    // 几何校验与目标位置验证仍与正式裁切一致）。仅用于取景检测，正式拍摄另按 2000px 编码。
+    // 预览帧提高分辨率与质量：黑方块像素更多、边缘更实，实时跟踪更稳。
     const scale = Math.min(1, 1200 / Math.max(v.videoWidth, v.videoHeight))
     const c = document.createElement('canvas')
     c.width = Math.max(1, Math.round(v.videoWidth * scale))
@@ -270,6 +306,7 @@ async function doDetect() {
     c.getContext('2d').drawImage(v, 0, 0, c.width, c.height)
     const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85))
     if (!blob) return
+    lastFrameBlob = blob
     const fd = new FormData()
     fd.append('file', blob, 'frame.jpg')
     const resp = await fetch('/api/camera/detect', { method: 'POST', body: fd })
@@ -278,27 +315,77 @@ async function doDetect() {
     edgeWarn.value = edge
     const pts = j?.data?.found && !edge ? j.data.points : null
     markers.value = pts
-    if (pts) {
-      // video 是 object-fit: contain，需把帧内坐标映射到实际显示区域（含留白偏移）
+    if (pts && pts.length === 4) {
+      // 绿点/连线映射到 video 实际显示区域（object-fit: contain 含留白偏移）
       const cw = v.clientWidth || v.videoWidth
       const ch = v.clientHeight || v.videoHeight
-      const scale = Math.min(cw / c.width, ch / c.height)
-      const dw = c.width * scale, dh = c.height * scale
+      const s = Math.min(cw / c.width, ch / c.height)
+      const dw = c.width * s, dh = c.height * s
       const ox = (cw - dw) / 2, oy = (ch - dh) / 2
       markerDots.value = pts.map(p => ({
-        left: `${((ox + (p.x / c.width) * dw) / cw) * 100}%`,
-        top: `${((oy + (p.y / c.height) * dh) / ch) * 100}%`,
+        x: ((ox + (p.x / c.width) * dw) / cw) * 100,
+        y: ((oy + (p.y / c.height) * dh) / ch) * 100,
       }))
+      markerPoly.value = markerDots.value.map(p => `${p.x},${p.y}`).join(' ')
+      // 连续稳定计数：四角绿点稳定到位后按这四点自动裁切（所见即所得）
+      stableCount.value = ptsStable(pts, lastPts) ? stableCount.value + 1 : 1
+      lastPts = pts
+      if (props.requireMarkers && autoEnabled.value && stableCount.value >= stableNeed) {
+        autoCropFromTracked(blob, pts)
+      }
     } else {
       markerDots.value = []
+      markerPoly.value = ''
+      stableCount.value = 0
+      lastPts = null
+      lastFrameBlob = null
     }
   } catch (e) {
     edgeWarn.value = false
     markers.value = null
     markerDots.value = []
+    markerPoly.value = ''
+    stableCount.value = 0
+    lastPts = null
+    lastFrameBlob = null
   } finally {
     detecting = false
   }
+}
+
+/**
+ * 按跟踪到的四角绿点直接裁切：把当前检测帧与这四点一起发后端，
+ * 后端不再重新检测，直接用这四点做透视校正，所见即所得，解决二次检测导致的裁切不准。
+ */
+async function autoCropFromTracked(blob, pts) {
+  if (cropInFlight) return
+  cropInFlight = true
+  autoStable.value = true
+  stopDetect()
+  stopStream()
+  if (photoUrl.value) URL.revokeObjectURL(photoUrl.value)
+  photoFile.value = new File([blob], `tracked-${Date.now()}.jpg`, { type: 'image/jpeg' })
+  photoUrl.value = URL.createObjectURL(photoFile.value)
+  stage.value = 'processing'
+  try {
+    const fd = new FormData()
+    fd.append('file', photoFile.value, 'frame.jpg')
+    fd.append('points', pts.map(p => `${p.x},${p.y}`).join(';'))
+    const resp = await fetch('/api/camera/crop-points', { method: 'POST', body: fd })
+    cropError.value = ''
+    let cropped = null
+    if (resp.ok) {
+      const b = await resp.blob()
+      if (b && b.size) cropped = new File([b], `auto-crop-${Date.now()}.jpg`, { type: 'image/jpeg' })
+    } else {
+      try { cropError.value = (await resp.json())?.message || '' } catch { /* 保留通用提示 */ }
+    }
+    if (cropped) {
+      showConfirm(cropped)
+      return
+    }
+  } catch (e) { /* 网络异常按下面兜底 */ }
+  stage.value = 'failed'
 }
 
 function toFallback() {
@@ -314,6 +401,11 @@ function captureFrame() {
   const v = videoEl.value
   if (!v || !v.videoWidth) return
   if (props.requireMarkers && !markers.value) return
+  // 手动点「立即裁切」时同样优先按已跟踪的绿点裁切，保证所见即所得
+  if (props.requireMarkers && lastFrameBlob && lastPts && lastPts.length === 4) {
+    autoCropFromTracked(lastFrameBlob, lastPts)
+    return
+  }
   // 直接按上传目标尺寸（长边 2000px、质量 0.85）编码，省掉提交前的二次解码压缩，上传更快
   const maxSide = 2000
   const scale = Math.min(1, maxSide / Math.max(v.videoWidth, v.videoHeight))
@@ -481,9 +573,15 @@ function resetCapture() {
   qualityWarn.value = ''
   edgeWarn.value = false
   cropError.value = ''
-  markers.value = null
-  markerDots.value = []
+  resetTracking()
+  autoEnabled.value = props.autoCrop
   openCamera()
+}
+
+function resumeAuto() {
+  resetTracking()
+  autoEnabled.value = true
+  if (stage.value === 'camera') startDetect()
 }
 
 onBeforeUnmount(() => {
@@ -523,8 +621,16 @@ onBeforeUnmount(() => {
 .pf-cam-hint.locked { color: #4cd964; font-weight: 600; }
 .pf-cam-hint.edge { color: #ffd591; font-weight: 600; }
 .pf-dot {
-  position: absolute; width: 12px; height: 12px; margin: -6px 0 0 -6px;
-  border-radius: 50%; background: #4cd964; box-shadow: 0 0 0 2px #fff;
+  position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px;
+  border-radius: 50%; background: #4cd964; box-shadow: 0 0 0 2px #fff, 0 0 8px rgba(76, 217, 100, .9);
+  z-index: 2;
+}
+.pf-quad {
+  position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 1;
+}
+.pf-quad polygon {
+  fill: rgba(76, 217, 100, .08); stroke: #4cd964; stroke-width: .35;
+  stroke-dasharray: 1.2 .8;
 }
 .pf-fallback { position: relative; padding: 12px; }
 .pf-hint { position: static; margin-top: 10px; text-shadow: none; }

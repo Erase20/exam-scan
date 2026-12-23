@@ -69,6 +69,33 @@ public class PerspectiveCorrector {
     }
 
     /**
+     * 按前端实时跟踪到的四角坐标直接透视校正（不再重新检测定位点）：
+     * 保证「绿点跟踪到的位置 = 最终裁切用的位置」，所见即所得，消除二次检测带来的裁切偏差。
+     * pts 顺序须为 TL, TR, BL, BR（原图像素坐标）。点不构成合法凸四边形时返回 null。
+     */
+    public static BufferedImage cropByPoints(BufferedImage src, double[][] pts, int pageW, int pageH) {
+        if (src == null || pts == null || pts.length != 4) return null;
+        for (double[] p : pts) {
+            if (p == null || p.length < 2 || !Double.isFinite(p[0]) || !Double.isFinite(p[1])) return null;
+        }
+        // 几何校验：凸四边形 + 内角合理（沿用严格判据，防止异常点拉出扭曲图）
+        double[] tl = {pts[0][0], pts[0][1], 1};
+        double[] tr = {pts[1][0], pts[1][1], 1};
+        double[] bl = {pts[2][0], pts[2][1], 1};
+        double[] br = {pts[3][0], pts[3][1], 1};
+        double c1 = cross(tl, tr, br), c2 = cross(tr, br, bl),
+                c3 = cross(br, bl, tl), c4 = cross(bl, tl, tr);
+        boolean convex = (c1 > 0 && c2 > 0 && c3 > 0 && c4 > 0) || (c1 < 0 && c2 < 0 && c3 < 0 && c4 < 0);
+        if (!convex) return null;
+        if (!angleOk(tr, tl, bl) || !angleOk(tl, tr, br)
+                || !angleOk(bl, br, tl) || !angleOk(br, bl, tr)) return null;
+        double[][] tgt = targetMarkerCenters(Map.of(), pageW, pageH);
+        double[] h = solveHomography(pts, tgt);
+        if (h == null) return null;
+        return warp(src, pageW, pageH, h);
+    }
+
+    /**
      * 实时取景预览专用：相比正式裁切放宽候选门限与阈值轮次，让小帧/略虚/淡印也能更快锁定。
      * 几何校验与目标位置验证完全沿用严格逻辑，不会把卷面涂点群误锁为四角；
      * 正式 auto-crop 与判分仍走 detectMarkers/findMarkerCenters 的严格参数，精度不受影响。
