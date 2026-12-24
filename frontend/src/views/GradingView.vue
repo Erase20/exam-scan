@@ -345,7 +345,7 @@
                         :ref="el => setNoRef(row.id, el)"
                         @input="dirtyInfoIds.add(row.id)" @change="saveInfo(row)" @keyup.enter="fixNo(row)" />
               <el-image v-if="row.imagePath" :src="`/api/grading/${row.id}/crop/id`"
-                        fit="contain"
+                        fit="contain" loading="lazy"
                         style="width:66px;height:30px;flex:none;background:#fafafa;border:1px solid #ebeef5;border-radius:3px"
                         :preview-src-list="[`/api/grading/${row.id}/crop/id`]" preview-teleported>
                 <template #error><div style="font-size:11px;color:#c0c4cc;text-align:center;line-height:28px">无截图</div></template>
@@ -370,13 +370,13 @@
               <el-tooltip v-for="p in row.pages" :key="p.pageIndex"
                           :content="`点击第 ${p.pageIndex + 1} 页原图，查看对错标记与各大题得分`" placement="top">
                 <div class="rec-page-item" @click="openMarkById(row.id, p.pageIndex)">
-                  <el-image :src="p.image" fit="cover" class="rec-page-thumb" />
+                  <el-image :src="p.image" fit="cover" loading="lazy" class="rec-page-thumb" />
                   <span v-if="row.pages.length > 1" class="rec-page-no">{{ p.pageIndex + 1 }}</span>
                 </div>
               </el-tooltip>
             </div>
             <el-tooltip v-else-if="row.imagePath" content="点击查看答题卡原图（含对错标记）" placement="top">
-              <el-image :src="`/api/grading/${row.id}/image`" fit="cover"
+              <el-image :src="`/api/grading/${row.id}/thumb`" fit="cover" loading="lazy"
                         style="width:42px;height:56px;border-radius:3px;cursor:zoom-in"
                         @click="openMark(row)" />
             </el-tooltip>
@@ -735,12 +735,12 @@ async function openMarkById(gradeId, pageIndex = 0, label = '') {
   markLoading.value = true
   markData.value = null
   try {
-    let d = await http.get(`/grading/${gradeId}`)
+    let d = await http.get(`/grading/${gradeId}?withCellData=false`)
     // 旧记录没有校正图：自动补生成一次（读原图按布局重新透视校正，约 1~3 秒）
     if (!d.normImage) {
       try {
         await http.post(`/grading/${gradeId}/regen-norm`)
-        d = await http.get(`/grading/${gradeId}`)
+        d = await http.get(`/grading/${gradeId}?withCellData=false`)
       } catch {
         ElMessage.warning('校正图生成失败（旧记录可能缺少原图或答题卡模板），无法显示对错标记')
         markVisible.value = false

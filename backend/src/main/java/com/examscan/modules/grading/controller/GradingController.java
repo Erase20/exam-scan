@@ -96,8 +96,9 @@ public class GradingController {
     }
 
     @GetMapping("/{id}")
-    public R<Map<String, Object>> detail(@PathVariable Long id) {
-        return R.ok(service.detail(id));
+    public R<Map<String, Object>> detail(@PathVariable Long id,
+                                         @RequestParam(defaultValue = "true") boolean withCellData) {
+        return R.ok(service.detail(id, withCellData));
     }
 
     /** 人工复核主观题分数 */
@@ -151,10 +152,23 @@ public class GradingController {
         return ResponseEntity.ok().contentType(MediaType.IMAGE_JPEG).body(bytes);
     }
 
+    /** 单页记录列表缩略图（小图） */
+    @GetMapping("/{id}/thumb")
+    public ResponseEntity<byte[]> thumb(@PathVariable Long id) {
+        byte[] bytes = service.loadThumbPreview(id, 0);
+        if (bytes == null) {
+            return ResponseEntity.notFound().build();
+        }
+        return ResponseEntity.ok().contentType(MediaType.IMAGE_JPEG).body(bytes);
+    }
+
     /** 透视校正整图（与每题作答区坐标同系，原图对错标记用） */
     @GetMapping("/{id}/norm")
     public ResponseEntity<byte[]> normImage(@PathVariable Long id) {
-        byte[] bytes = service.loadNormImage(id);
+        byte[] bytes = service.loadNormPreview(id, 0);
+        if (bytes == null) {
+            bytes = service.loadNormImage(id);
+        }
         if (bytes == null) {
             return ResponseEntity.notFound().build();
         }
@@ -171,10 +185,20 @@ public class GradingController {
         return ResponseEntity.ok().contentType(MediaType.IMAGE_JPEG).body(bytes);
     }
 
+    /** 多页答题卡：指定页列表缩略图（小图，供列表快速加载） */
+    @GetMapping("/{id}/page/{pageIndex}/thumb")
+    public ResponseEntity<byte[]> pageThumb(@PathVariable Long id, @PathVariable int pageIndex) {
+        byte[] bytes = service.loadThumbPreview(id, pageIndex);
+        if (bytes == null) {
+            return ResponseEntity.notFound().build();
+        }
+        return ResponseEntity.ok().contentType(MediaType.IMAGE_JPEG).body(bytes);
+    }
+
     /** 多页答题卡：指定页透视校正图 */
     @GetMapping("/{id}/page/{pageIndex}/norm")
     public ResponseEntity<byte[]> pageNormImage(@PathVariable Long id, @PathVariable int pageIndex) {
-        byte[] bytes = service.loadPageImage(id, pageIndex, true);
+        byte[] bytes = service.loadNormPreview(id, pageIndex);
         if (bytes == null) {
             return ResponseEntity.notFound().build();
         }

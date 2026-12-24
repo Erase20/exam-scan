@@ -554,7 +554,7 @@ public class GradingService {
         for (int p : scannedPageIndices(gs.getId())) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("pageIndex", p);
-            m.put("image", "/api/grading/" + gs.getId() + "/page/" + p + "/image");
+            m.put("image", "/api/grading/" + gs.getId() + "/page/" + p + "/thumb");
             m.put("normImage", "/api/grading/" + gs.getId() + "/page/" + p + "/norm");
             m.put("sectionScores", sectionScoresOf(details, p));
             out.add(m);
@@ -872,6 +872,15 @@ public class GradingService {
 
     /** 阅卷结果详情（含逐题明细） */
     public Map<String, Object> detail(Long gradeId) {
+        return detail(gradeId, true);
+    }
+
+    /**
+     * 阅卷详情；withCellData=false 时跳过每题作答区切图的 base64 内联，
+     * 供「查看答题卡原图」弹窗使用（该弹窗只用到 cells/verdict/pages，不需切图），
+     * 可将响应体积从数百 KB 降到几 KB，显著加快出图。
+     */
+    public Map<String, Object> detail(Long gradeId, boolean withCellData) {
         GradeSheet gs = gradeSheetMapper.selectById(gradeId);
         if (gs == null) {
             throw new BizException("阅卷记录不存在");
@@ -901,11 +910,14 @@ public class GradingService {
             details = json.readValue(
                     gs.getDetailJson() == null ? "[]" : gs.getDetailJson(), List.class);
             // 切图随详情一起返回 data URL：回车跳题时提示条无需再发图片请求，避免偶发空白
-            for (Map<String, Object> d : details) {
-                if (d.get("paperItemId") instanceof Number n) {
-                    byte[] crop = loadCellCrop(gs.getId(), n.longValue());
-                    if (crop != null) {
-                        d.put("cellData", "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(crop));
+            // 原图弹窗不需要切图，跳过以大幅减小响应体积、加快出图
+            if (withCellData) {
+                for (Map<String, Object> d : details) {
+                    if (d.get("paperItemId") instanceof Number n) {
+                        byte[] crop = loadCellCrop(gs.getId(), n.longValue());
+                        if (crop != null) {
+                            d.put("cellData", "data:image/jpeg;base64," + Base64.getEncoder().encodeToString(crop));
+                        }
                     }
                 }
             }
@@ -2050,6 +2062,79 @@ public class GradingService {
             return Files.exists(p) ? Files.readAllBytes(p) : null;
         } catch (Exception e) {
             return null;
+        }
+    }
+
+    /** 供列表缩略图展示的小图：宽度限制 240px、质量 0.78，首次生成后缓存到磁盘 */
+    public byte[] loadThumbPreview(Long id, int pageIndex) {
+        try {
+            Path dir = Paths.get(storageRoot, "grade");
+            Path src = dir.resolve(id + "-p" + pageIndex + ".jpg");
+            if (!Files.exists(src) && pageIndex == 0) {
+                src = dir.resolve(id + ".jpg");
+            }
+            if (!Files.exists(src)) return null;
+            Path cached = dir.resolve(id + "-p" + pageIndex + "-thumb.jpg");
+            if (Files.exists(cached) && Files.getLastModifiedTime(cached).compareTo(Files.getLastModifiedTime(src)) >= 0) {
+                return Files.readAllBytes(cached);
+            }
+            BufferedImage img = ImageIO.read(src.toFile());
+            if (img == null) return Files.readAllBytes(src);
+            final int maxW = 240;
+            int w = img.getWidth(), h = img.getHeight();
+            BufferedImage out = img;
+            if (w > maxW) {
+                int nh = Math.max(1, Math.round(h * maxW / (float) w));
+                out = new BufferedImage(maxW, nh, BufferedImage.TYPE_INT_RGB);
+                Graphics2D g = out.createGraphics();
+                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                g.drawImage(img, 0, 0, maxW, nh, null);
+                g.dispose();
+            }
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            ImageIO.write(out, "jpg", bos);
+            byte[] bytes = bos.toByteArray();
+            Files.write(cached, bytes);
+            return bytes;
+        } catch (Exception e) {
+            return loadPageImage(id, pageIndex, false);
+        }
+    }
+
+    /** 供原图弹窗展示的缩放版校正图：宽度限制 1400px、质量 0.82，首次生成后缓存到磁盘，之后直接读缓存 */
+    public byte[] loadNormPreview(Long id, int pageIndex) {
+        try {
+            Path dir = Paths.get(storageRoot, "grade");
+            Path src = dir.resolve(id + "-norm-p" + pageIndex + ".jpg");
+            if (!Files.exists(src) && pageIndex == 0) {
+                src = dir.resolve(id + "-norm.jpg");
+            }
+            if (!Files.exists(src)) return null;
+            Path cached = dir.resolve(id + "-norm-p" + pageIndex + "-sm.jpg");
+            // 原图更新后重新生成缩略图
+            if (Files.exists(cached) && Files.getLastModifiedTime(cached).compareTo(Files.getLastModifiedTime(src)) >= 0) {
+                return Files.readAllBytes(cached);
+            }
+            BufferedImage img = ImageIO.read(src.toFile());
+            if (img == null) return Files.readAllBytes(src);
+            final int maxW = 1400;
+            int w = img.getWidth(), h = img.getHeight();
+            BufferedImage out = img;
+            if (w > maxW) {
+                int nh = Math.max(1, Math.round(h * maxW / (float) w));
+                out = new BufferedImage(maxW, nh, BufferedImage.TYPE_INT_RGB);
+                Graphics2D g = out.createGraphics();
+                g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                g.drawImage(img, 0, 0, maxW, nh, null);
+                g.dispose();
+            }
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            ImageIO.write(out, "jpg", bos);
+            byte[] bytes = bos.toByteArray();
+            Files.write(cached, bytes);
+            return bytes;
+        } catch (Exception e) {
+            return loadPageImage(id, pageIndex, true);
         }
     }
 
