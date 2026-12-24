@@ -29,7 +29,7 @@
         <el-button plain @click="downloadTemplate">下载导入模板</el-button>
         <el-button type="warning" plain @click="exportGrades" :loading="exporting">导出成绩汇总表</el-button>
         <el-button type="warning" plain @click="exportWrongDocx" :loading="exportingWrong">
-          导出错题重测卷 (Word)
+          导出错题重测卷 (Word){{ selected.length ? `（已选 ${selected.length} 人）` : '' }}
         </el-button>
         <el-button @click="openEdit(null)">新增考生</el-button>
         <el-button type="danger" plain :disabled="!selected.length" :loading="batchDeleting" @click="batchDel">
@@ -362,6 +362,10 @@ async function exportWrongDocx() {
     if (examPaperId.value) params.set('paperId', examPaperId.value)
     if (className.value) params.set('className', className.value)
     if (keyword.value) params.set('keyword', keyword.value)
+    // 勾选了考生时只导出所选考生（其余筛选条件仍叠加）
+    if (selected.value.length) {
+      for (const r of selected.value) params.append('studentIds', r.id)
+    }
     const resp = await fetch(`/api/student/export/wrong-docx?${params.toString()}`)
     if (!resp.ok) {
       const msg = await resp.json().catch(() => null)

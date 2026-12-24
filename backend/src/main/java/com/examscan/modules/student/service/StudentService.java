@@ -150,9 +150,16 @@ public class StudentService {
     /**
      * 按考生分组收集错题（供导出错题重测卷）：复用 list() 的筛选与错题号计算，
      * 只收集有错题的考生，每位考生一份独立题单，不含答案，供重新测试。
+     *
+     * @param studentIds 指定考生 id 列表：非空时只导出这些考生（仍叠加当前场次/班级/关键字筛选）
      */
-    public List<PaperExportService.WrongGroup> wrongGroupsForExport(Long paperId, String className, String keyword) {
+    public List<PaperExportService.WrongGroup> wrongGroupsForExport(Long paperId, String className, String keyword,
+                                                                   List<Long> studentIds) {
         List<Map<String, Object>> rows = list(keyword, className, paperId);
+        if (studentIds != null && !studentIds.isEmpty()) {
+            Set<String> wanted = studentIds.stream().map(String::valueOf).collect(Collectors.toSet());
+            rows = rows.stream().filter(r -> wanted.contains(String.valueOf(r.get("id")))).toList();
+        }
         List<PaperExportService.WrongGroup> groups = new ArrayList<>();
         for (Map<String, Object> row : rows) {
             List<PaperExportService.WrongItem> items = new ArrayList<>();

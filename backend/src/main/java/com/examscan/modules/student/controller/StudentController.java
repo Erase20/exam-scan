@@ -94,14 +94,15 @@ public class StudentController {
         }
     }
 
-    /** 错题重测卷导出（Word，按考生分组，不含答案；paperId/className/keyword 可选过滤） */
+    /** 错题重测卷导出（Word，按考生分组，不含答案；paperId/className/keyword/studentIds 可选过滤） */
     @GetMapping("/export/wrong-docx")
     public ResponseEntity<?> exportWrongDocx(@RequestParam(required = false) Long paperId,
                                              @RequestParam(required = false) String className,
-                                             @RequestParam(required = false) String keyword) {
+                                             @RequestParam(required = false) String keyword,
+                                             @RequestParam(required = false) List<Long> studentIds) {
         try {
             byte[] bytes = paperExportService.exportWrongDocx(
-                    service.wrongGroupsForExport(paperId, className, keyword));
+                    service.wrongGroupsForExport(paperId, className, keyword, studentIds));
             String fn = URLEncoder.encode("错题重测卷（按考生分组）.docx", StandardCharsets.UTF_8).replace("+", "%20");
             return ResponseEntity.ok()
                     .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename*=UTF-8''" + fn)
