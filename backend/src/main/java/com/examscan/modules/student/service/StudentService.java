@@ -8,6 +8,7 @@ import com.examscan.modules.paper.entity.Paper;
 import com.examscan.modules.paper.entity.PaperItem;
 import com.examscan.modules.paper.mapper.PaperItemMapper;
 import com.examscan.modules.paper.mapper.PaperMapper;
+import com.examscan.modules.paper.service.PaperExportService;
 import com.examscan.modules.student.entity.Student;
 import com.examscan.modules.student.mapper.StudentMapper;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -122,6 +123,10 @@ public class StudentService {
             m.put("createTime", s.getCreateTime());
             List<Map<String, Object>> exams = new ArrayList<>();
             for (GradeSheet gs : byNo.getOrDefault(s.getStudentNo(), List.of())) {
+                // 按考试场次筛选时，参加试卷/成绩/错题号列只展示该场次的记录
+                if (paperId != null && !paperId.equals(gs.getPaperId())) {
+                    continue;
+                }
                 // 试卷已删除（逻辑删除）的记录不再作为「参加试卷」展示
                 if (gs.getPaperId() == null || !paperMap.containsKey(gs.getPaperId())) {
                     continue;
@@ -140,6 +145,59 @@ public class StudentService {
             out.add(m);
         }
         return out;
+    }
+
+    /**
+     * 按考生分组收集错题（供导出错题重测卷）：复用 list() 的筛选与错题号计算，
+     * 只收集有错题的考生，每位考生一份独立题单，不含答案，供重新测试。
+     */
+    public List<PaperExportService.WrongGroup> wrongGroupsForExport(Long paperId, String className, String keyword) {
+        List<Map<String, Object>> rows = list(keyword, className, paperId);
+        List<PaperExportService.WrongGroup> groups = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            List<PaperExportService.WrongItem> items = new ArrayList<>();
+            Object examsObj = row.get("exams");
+            if (examsObj instanceof List<?> examList) {
+                for (Object exObj : examList) {
+                    Map<?, ?> ex = (Map<?, ?>) exObj;
+                    Object pt = ex.get("paperTitle");
+                    String paperTitle = pt == null ? "" : String.valueOf(pt);
+                    Object wq = ex.get("wrongQnos");
+                    if (!(wq instanceof List<?> wrongList)) {
+                        continue;
+                    }
+                    for (Object qObj : wrongList) {
+                        Map<?, ?> q = (Map<?, ?>) qObj;
+                        Object qid = q.get("questionId");
+                        if (qid == null) {
+                            continue;
+                        }
+                        Long questionId = Long.valueOf(String.valueOf(qid));
+                        Object pid = q.get("paperItemId");
+                        Long paperItemId = pid == null ? null : Long.valueOf(String.valueOf(pid));
+                        Object qno = q.get("qno");
+                        Object sec = q.get("sectionName");
+                        items.add(new PaperExportService.WrongItem(
+                                paperTitle, qno == null ? "" : String.valueOf(qno),
+                                sec == null ? "" : String.valueOf(sec),
+                                questionId, paperItemId));
+                    }
+                }
+            }
+            if (items.isEmpty()) {
+                continue;
+            }
+            Object no = row.get("studentNo"), nm = row.get("name"), cls = row.get("className");
+            groups.add(new PaperExportService.WrongGroup(
+                    no == null ? "" : String.valueOf(no),
+                    nm == null ? "" : String.valueOf(nm),
+                    cls == null ? "" : String.valueOf(cls),
+                    items));
+        }
+        if (groups.isEmpty()) {
+            throw new BizException("没有可导出的错题，请先完成阅卷并确认错题号");
+        }
+        return groups;
     }
 
     /** 清理阅卷记录中试卷已删除的场次（逻辑删除成绩快照，避免考生管理显示失效试卷） */

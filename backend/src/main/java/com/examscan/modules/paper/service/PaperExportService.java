@@ -344,6 +344,116 @@ public class PaperExportService {
         }
     }
 
+    /** 一道错题的定位信息（卷内题号 + 题库题目ID + 选项重排所需的 paperItem） */
+    public record WrongItem(String paperTitle, String qno, String sectionName,
+                            Long questionId, Long paperItemId) {
+    }
+
+    /** 一名考生的错题分组（用于按考生分组导出错题重测卷） */
+    public record WrongGroup(String studentNo, String name, String className, List<WrongItem> items) {
+    }
+
+    /**
+     * 按考生分组导出错题重测卷（Word）：每名考生单独起页，含姓名/考号/班级与错题题干、
+     * 选项、配图，不含答案，供教师打印后对考生重新测试。
+     */
+    public byte[] exportWrongDocx(List<WrongGroup> groups) {
+        try (XWPFDocument doc = new XWPFDocument(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            CTSectPr sectPr = doc.getDocument().getBody().isSetSectPr()
+                    ? doc.getDocument().getBody().getSectPr()
+                    : doc.getDocument().getBody().addNewSectPr();
+            CTPageMar mar = sectPr.isSetPgMar() ? sectPr.getPgMar() : sectPr.addNewPgMar();
+            mar.setLeft(BigInteger.valueOf(1134));
+            mar.setRight(BigInteger.valueOf(1134));
+            mar.setTop(BigInteger.valueOf(1440));
+            mar.setBottom(BigInteger.valueOf(1440));
+
+            // 缓存题目与 paperItem，避免同卷多人重复查询
+            Map<Long, Question> qMap = new HashMap<>();
+            Map<Long, PaperItem> itemMap = new HashMap<>();
+            boolean first = true;
+            for (WrongGroup g : groups) {
+                if (g == null || g.items() == null || g.items().isEmpty()) {
+                    continue;
+                }
+                if (!first) {
+                    doc.createParagraph().createRun().addBreak(BreakType.PAGE);
+                }
+                first = false;
+
+                XWPFParagraph title = doc.createParagraph();
+                title.setAlignment(ParagraphAlignment.CENTER);
+                XWPFRun tr = title.createRun();
+                tr.setText("错题重测卷");
+                tr.setBold(true);
+                tr.setFontSize(16);
+                tr.setFontFamily("宋体");
+
+                XWPFParagraph info = doc.createParagraph();
+                info.setAlignment(ParagraphAlignment.CENTER);
+                XWPFRun ir = info.createRun();
+                ir.setText("考号：" + safe(g.studentNo()) + "　姓名：" + safe(g.name())
+                        + "　班级：" + safe(g.className()) + "　得分：________");
+                ir.setFontSize(10.5);
+                ir.setFontFamily("宋体");
+
+                int no = 1;
+                for (WrongItem wi : g.items()) {
+                    if (wi == null || wi.questionId() == null) {
+                        continue;
+                    }
+                    Question q = qMap.computeIfAbsent(wi.questionId(), questionMapper::selectById);
+                    if (q == null) {
+                        continue;
+                    }
+                    PaperItem it = wi.paperItemId() == null ? null
+                            : itemMap.computeIfAbsent(wi.paperItemId(), itemMapper::selectById);
+
+                    XWPFParagraph p = doc.createParagraph();
+                    p.setSpacingBefore(100);
+                    XWPFRun r = p.createRun();
+                    r.setFontSize(11);
+                    r.setFontFamily("宋体");
+                    String label = (wi.paperTitle() == null || wi.paperTitle().isBlank() ? "" : "【" + wi.paperTitle() + "】")
+                            + (wi.sectionName() == null || wi.sectionName().isBlank() ? "" : wi.sectionName() + " ")
+                            + "第" + safe(wi.qno()) + "题";
+                    r.setText(no + "．(" + label + ") " + safe(q.getStem()).trim());
+                    no++;
+
+                    appendImages(doc, q);
+                    List<Map<String, String>> opts = orderedOptions(q, it);
+                    if (!opts.isEmpty()) {
+                        XWPFParagraph op = doc.createParagraph();
+                        op.setIndentationLeft(240);
+                        XWPFRun or = op.createRun();
+                        or.setFontSize(11);
+                        or.setFontFamily("宋体");
+                        StringBuilder os = new StringBuilder();
+                        for (Map<String, String> o : opts) {
+                            os.append(o.get("key")).append("．").append(o.get("content"));
+                            if (!o.equals(opts.get(opts.size() - 1))) {
+                                os.append("　　");
+                            }
+                        }
+                        or.setText(os.toString());
+                    }
+                    // 留作答空间（不含答案）
+                    XWPFParagraph ans = doc.createParagraph();
+                    ans.setIndentationLeft(240);
+                    XWPFRun ar = ans.createRun();
+                    ar.setFontSize(10.5);
+                    ar.setFontFamily("宋体");
+                    ar.setText("答：________________________________________________");
+                }
+            }
+            doc.write(out);
+            return out.toByteArray();
+        } catch (Exception e) {
+            log.error("导出错题重测卷失败", e);
+            throw new IllegalStateException("导出失败: " + e.getMessage());
+        }
+    }
+
     /** 题目配图插入 Word：一图一段、居中、等比缩放到不超过 420px 宽 */
     private void appendImages(XWPFDocument doc, Question q) {
         for (Path p : resolveImagePaths(q.getImagePath())) {

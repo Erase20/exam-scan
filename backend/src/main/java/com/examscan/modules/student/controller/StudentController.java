@@ -1,6 +1,7 @@
 package com.examscan.modules.student.controller;
 
 import com.examscan.common.R;
+import com.examscan.modules.paper.service.PaperExportService;
 import com.examscan.modules.student.entity.Student;
 import com.examscan.modules.student.service.StudentService;
 import lombok.RequiredArgsConstructor;
@@ -24,6 +25,7 @@ import java.util.Map;
 public class StudentController {
 
     private final StudentService service;
+    private final PaperExportService paperExportService;
 
     /** 考生列表（含参加试卷与错题号，供前端链接跳转）；paperId=按考试场次（试卷）筛选 */
     @GetMapping("/list")
@@ -82,6 +84,25 @@ public class StudentController {
         try {
             byte[] bytes = service.exportGrades(paperId, className);
             String fn = URLEncoder.encode("考生成绩汇总表.xlsx", StandardCharsets.UTF_8).replace("+", "%20");
+            return ResponseEntity.ok()
+                    .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename*=UTF-8''" + fn)
+                    .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                    .body(bytes);
+        } catch (Exception e) {
+            return ResponseEntity.status(500).contentType(MediaType.APPLICATION_JSON)
+                    .body(R.fail("导出失败: " + e.getMessage()));
+        }
+    }
+
+    /** 错题重测卷导出（Word，按考生分组，不含答案；paperId/className/keyword 可选过滤） */
+    @GetMapping("/export/wrong-docx")
+    public ResponseEntity<?> exportWrongDocx(@RequestParam(required = false) Long paperId,
+                                             @RequestParam(required = false) String className,
+                                             @RequestParam(required = false) String keyword) {
+        try {
+            byte[] bytes = paperExportService.exportWrongDocx(
+                    service.wrongGroupsForExport(paperId, className, keyword));
+            String fn = URLEncoder.encode("错题重测卷（按考生分组）.docx", StandardCharsets.UTF_8).replace("+", "%20");
             return ResponseEntity.ok()
                     .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename*=UTF-8''" + fn)
                     .contentType(MediaType.APPLICATION_OCTET_STREAM)

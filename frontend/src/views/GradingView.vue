@@ -409,7 +409,7 @@
           </div>
           <div class="mark-body">
             <div class="mark-img-box">
-              <img :src="markData.normImage" class="mark-img" alt="答题卡">
+              <img :src="markNormImage(markData, markData.pageIdx)" class="mark-img" alt="答题卡">
               <div v-for="(m, i) in markMarks" :key="i" class="mark-box"
                    :class="{ 'mark-warn': m.warn, 'mark-ok': m.ok }"
                    :style="{ left: m.left + '%', top: m.top + '%', width: m.width + '%', height: m.height + '%' }">
@@ -436,6 +436,15 @@
           </div>
         </template>
       </div>
+      <template #footer>
+        <el-button @click="markVisible = false">关闭</el-button>
+        <el-button type="danger" plain :loading="markDeleting" @click="markDelete">
+          删除这张答题卡
+        </el-button>
+        <el-button type="primary" :loading="markRecapturing" @click="markRecapture">
+          删除并重新采集
+        </el-button>
+      </template>
     </el-dialog>
 
     <!-- 调整重新识别：修改识别答案后按标准答案重判客观题 -->
@@ -666,6 +675,8 @@ const resultStem = p => stemMap.value[p] || ''
 // ---------- 原图对错标记（支持多页导航 + 各大题得分） ----------
 const markVisible = ref(false)
 const markLoading = ref(false)
+const markDeleting = ref(false)
+const markRecapturing = ref(false)
 const markData = ref(null)    // { normImage, pages, pageIdx, pageCount, pageWidth, pageHeight, cells, verdictMap }
 const resultPageIdx = ref(0)
 const currentResultPage = computed(() =>
@@ -717,7 +728,6 @@ function switchMarkPage(delta) {
   const next = d.pageIdx + delta
   if (next < 0 || next >= d.pageCount) return
   d.pageIdx = next
-  d.normImage = markNormImage(d, next)
 }
 
 async function openMarkById(gradeId, pageIndex = 0, label = '') {
@@ -765,6 +775,7 @@ async function openMarkById(gradeId, pageIndex = 0, label = '') {
       pageHeight: d.pageHeight || 3508,
       cells: d.cells || [],
       verdictMap,
+      paperId: d.grade?.paperId || paperId.value,
       name: label || `${d.grade?.studentName || '待确认'}（${d.grade?.studentNo || '考号未识别'}）`,
     }
   } catch {
@@ -774,6 +785,50 @@ async function openMarkById(gradeId, pageIndex = 0, label = '') {
   }
 }
 function openMark(row) { openMarkById(row.id, 0, `${row.studentName || '待确认'}（${row.studentNo || '考号未识别'}）`) }
+
+/** 在原图弹窗中删除该答题卡记录（含原图与选区截图） */
+async function markDelete() {
+  const d = markData.value
+  if (!d) return
+  try {
+    await ElMessageBox.confirm(
+      `确定删除答题卡「${d.name}」（记录 #${d.gradeId}）？原图与选区截图将一并删除，不可恢复。`,
+      '删除答题卡', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' })
+  } catch { return }
+  markDeleting.value = true
+  try {
+    await http.delete(`/grading/${d.gradeId}`)
+    ElMessage.success('已删除该答题卡')
+    seenRecordIds?.delete(String(d.gradeId))
+    markVisible.value = false
+    loadRecords()
+  } catch (e) { /* 拦截器提示 */ } finally { markDeleting.value = false }
+}
+
+/** 删除后重新采集：切到该记录的试卷，清空待选文件并打开手机拍照录入（也可在上方直接上传扫描件） */
+async function markRecapture() {
+  const d = markData.value
+  if (!d) return
+  try {
+    await ElMessageBox.confirm(
+      `将删除答题卡「${d.name}」（记录 #${d.gradeId}）并重新采集，原成绩一并清除，是否继续？`,
+      '删除并重新采集', { type: 'warning', confirmButtonText: '删除并重新采集', cancelButtonText: '取消' })
+  } catch { return }
+  markRecapturing.value = true
+  try {
+    await http.delete(`/grading/${d.gradeId}`)
+    seenRecordIds?.delete(String(d.gradeId))
+    if (d.paperId && String(d.paperId) !== String(paperId.value)) {
+      paperId.value = d.paperId
+    }
+    files.value = []
+    file.value = null
+    markVisible.value = false
+    loadRecords()
+    openMobile()
+    ElMessage.success('已删除旧答题卡，请用手机拍照或在上方选择扫描件重新采集')
+  } catch (e) { /* 拦截器提示 */ } finally { markRecapturing.value = false }
+}
 
 /** 得分框回车：焦点跳到下一题，并短暂显示下一题学生作答情况供打分参考 */
 const scoreRefs = []

@@ -28,6 +28,9 @@
         </el-upload>
         <el-button plain @click="downloadTemplate">下载导入模板</el-button>
         <el-button type="warning" plain @click="exportGrades" :loading="exporting">导出成绩汇总表</el-button>
+        <el-button type="warning" plain @click="exportWrongDocx" :loading="exportingWrong">
+          导出错题重测卷 (Word)
+        </el-button>
         <el-button @click="openEdit(null)">新增考生</el-button>
         <el-button type="danger" plain :disabled="!selected.length" :loading="batchDeleting" @click="batchDel">
           批量删除{{ selected.length ? `（已选 ${selected.length} 人）` : '' }}
@@ -199,6 +202,7 @@ function onSortChange({ prop, order }) {
 }
 
 const editVisible = ref(false); const saving = ref(false); const exporting = ref(false)
+const exportingWrong = ref(false)
 const selected = ref([]); const batchDeleting = ref(false); const cleaning = ref(false)
 const editForm = ref({ id: null, studentNo: '', name: '', className: '', grade: '', gender: '' })
 
@@ -350,6 +354,28 @@ async function exportGrades() {
   } finally { exporting.value = false }
 }
 
+/** 按当前筛选条件导出错题重测卷（Word，按考生分组，不含答案，供重新测试） */
+async function exportWrongDocx() {
+  exportingWrong.value = true
+  try {
+    const params = new URLSearchParams()
+    if (examPaperId.value) params.set('paperId', examPaperId.value)
+    if (className.value) params.set('className', className.value)
+    if (keyword.value) params.set('keyword', keyword.value)
+    const resp = await fetch(`/api/student/export/wrong-docx?${params.toString()}`)
+    if (!resp.ok) {
+      const msg = await resp.json().catch(() => null)
+      ElMessage.error(msg?.message || '没有可导出的错题，请先完成阅卷')
+      return
+    }
+    const blob = await resp.blob()
+    const a = document.createElement('a')
+    a.href = URL.createObjectURL(blob)
+    a.download = '错题重测卷（按考生分组）.docx'
+    a.click()
+  } finally { exportingWrong.value = false }
+}
+
 onMounted(async () => {
   // 试卷被删除后，清理对应的失效参加记录
   try {
@@ -357,8 +383,14 @@ onMounted(async () => {
     if (n) ElMessage.success(`已自动清理 ${n} 条失效试卷记录`)
   } catch (e) { /* 清理失败不影响列表加载 */ }
   load()
-  // 场次下拉选项：全部试卷（考试场次）
-  http.get('/paper/list').then(l => paperOptions.value = l || []).catch(() => {})
+  // 场次下拉选项：只列已生成答题卡的试卷（与扫描阅卷/阅卷统计一致）
+  Promise.all([
+    http.get('/paper/list').catch(() => []),
+    http.get('/answer-sheet/list?size=1000').catch(() => ({ records: [] })),
+  ]).then(([all, sheets]) => {
+    const ids = new Set((sheets?.records || []).map(s => String(s.paperId)))
+    paperOptions.value = (all || []).filter(p => ids.has(String(p.id)))
+  })
 })
 </script>
 
