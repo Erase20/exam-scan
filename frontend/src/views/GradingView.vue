@@ -409,7 +409,7 @@
           </div>
           <div class="mark-body">
             <div class="mark-img-box">
-              <img :src="markNormImage(markData, markData.pageIdx)" class="mark-img" alt="答题卡">
+              <img :key="markData.pageIdx" :src="markNormImage(markData, markData.pageIdx)" class="mark-img" alt="答题卡">
               <div v-for="(m, i) in markMarks" :key="i" class="mark-box"
                    :class="{ 'mark-warn': m.warn, 'mark-ok': m.ok }"
                    :style="{ left: m.left + '%', top: m.top + '%', width: m.width + '%', height: m.height + '%' }">
@@ -777,6 +777,12 @@ async function openMarkById(gradeId, pageIndex = 0, label = '') {
       verdictMap,
       paperId: d.grade?.paperId || paperId.value,
       name: label || `${d.grade?.studentName || '待确认'}（${d.grade?.studentNo || '考号未识别'}）`,
+    }
+    // 预加载所有页校正图，翻页时已就绪，避免加载延迟看起来像没切换
+    for (const p of pages) {
+      const src = p?.normImage || `/api/grading/${gradeId}/page/${p.pageIndex}/norm`
+      const im = new Image()
+      im.src = src
     }
   } catch {
     markVisible.value = false
