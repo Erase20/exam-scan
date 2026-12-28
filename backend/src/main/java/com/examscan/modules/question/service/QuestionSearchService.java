@@ -10,6 +10,7 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDateTime;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -68,6 +69,13 @@ public class QuestionSearchService {
         }
         if (q.getHasImage() != null) {
             w.eq(Question::getHasImage, q.getHasImage());
+        }
+        // 入库日期范围（yyyy-MM-dd，含起止当天）
+        if (q.getStartDate() != null && !q.getStartDate().isBlank()) {
+            w.ge(Question::getCreateTime, LocalDateTime.parse(q.getStartDate().trim() + "T00:00:00"));
+        }
+        if (q.getEndDate() != null && !q.getEndDate().isBlank()) {
+            w.le(Question::getCreateTime, LocalDateTime.parse(q.getEndDate().trim() + "T23:59:59"));
         }
         // 课号筛选：单选/多选（IN）；或仅筛「未设置」（课号为字符串，空串也视为未设置）
         if (Boolean.TRUE.equals(q.getCourseNoEmpty())) {

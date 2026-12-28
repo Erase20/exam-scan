@@ -34,6 +34,11 @@
           </el-select>
           <el-checkbox v-model="q.courseNoEmpty" style="margin-left:8px">仅看未设置</el-checkbox>
         </el-form-item>
+        <el-form-item label="入库日期">
+          <el-date-picker v-model="dateRange" type="daterange" value-format="YYYY-MM-DD"
+                          start-placeholder="开始日期" end-placeholder="结束日期"
+                          style="width:240px" clearable @change="onDateChange" />
+        </el-form-item>
         <el-form-item>
           <el-button type="primary" @click="load">搜索</el-button>
           <el-button type="success" @click="startCreate">+ 手动新增题目</el-button>
@@ -465,7 +470,14 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import http, { Q_TYPE_LABELS } from '../api'
 
 const GRADE_OPTS = ['一年级','二年级','三年级','四年级','五年级','六年级','七年级','八年级','九年级','高一','高二','高三']
-const q = reactive({ page: 1, size: 10, keyword: '', qType: '', subject: '', grade: '', difficulty: null, sortBy: '', sortOrder: '', courseNo: [], courseNoEmpty: false })
+const q = reactive({ page: 1, size: 10, keyword: '', qType: '', subject: '', grade: '', difficulty: null, sortBy: '', sortOrder: '', courseNo: [], courseNoEmpty: false, startDate: '', endDate: '' })
+const dateRange = ref([])
+function onDateChange(v) {
+  q.startDate = Array.isArray(v) && v[0] ? v[0] : ''
+  q.endDate = Array.isArray(v) && v[1] ? v[1] : ''
+  q.page = 1
+  load()
+}
 const rows = ref([]); const total = ref(0); const loading = ref(false)
 const drawer = ref(false); const cur = ref(null); const simOfCur = ref([])
 // 打开抽屉时固定一份导航顺序：保存后即使题目因筛选/排序变化离开当前页，也能继续上一题/下一题
