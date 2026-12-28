@@ -225,6 +225,11 @@ public class QuestionSplitter {
         mergeFragments(result);
         // 同一大题的小题统一题型：以大题标题为准，标题缺失时用该大题内的多数题型
         unifySectionTypes(result);
+        // 选择题 / 判断题补全作答括号：印刷的小括号笔画极细，OCR 常漏掉右括号甚至整对括号，
+        // 导致题干末尾只剩孤立的 "(" 或什么都没有。放在题型统一之后，用最终题型判断。
+        for (ParsedQuestion q : result) {
+            q.setStem(ensureAnswerBracket(q.getStem(), q.getQType()));
+        }
         // 卷内连续序号（按大题顺序 → 小题号）；无题号的题用序号补上
         for (int i = 0; i < result.size(); i++) {
             ParsedQuestion q = result.get(i);
@@ -716,6 +721,41 @@ public class QuestionSplitter {
             "[（(][\\s　]*[）)]\\s*[。．.，,？?！!]?\\s*$");
 
     private static final String BLANK_TEXT = "（　　）";
+
+    /** 题干末尾孤立的左括号（OCR 漏掉右括号），后面可能还跟标点/空格 */
+    private static final Pattern LONE_LEFT_BRACKET = Pattern.compile("[（(][\\s　]*[。．.，,？?！!]?\\s*$");
+
+    /**
+     * 选择题 / 判断题补全作答括号。
+     *
+     * 印刷的「（　　）」右括号笔画很小，OCR 常只认出左括号（「…相同的是(」），
+     * 或整对括号都丢失（判断题尤甚，题尾只剩句号）。这里按最终题型兜底：
+     *  - 已有成对空括号（含句中填空位）则不动；
+     *  - 末尾是孤立左括号：把这个「(」替换成「（　　）」；
+     *  - 完全没有空括号：在题干末尾补「（　　）」。
+     * 只处理选择题与判断题，避免影响填空/解答等题型的横线空位。
+     */
+    private String ensureAnswerBracket(String stem, String qType) {
+        if (stem == null || stem.isBlank()) {
+            return stem;
+        }
+        boolean isChoice = QuestionType.CHOICE.name().equals(qType);
+        boolean isJudge = QuestionType.JUDGE.name().equals(qType);
+        if (!isChoice && !isJudge) {
+            return stem;
+        }
+        String s = stem.trim();
+        // 已有成对空括号（作答位或填空位）不再补
+        if (BLANK_BRACKET.matcher(s).find()) {
+            return s;
+        }
+        // 末尾孤立左括号：直接补成完整空括号，避免多出一对
+        Matcher lone = LONE_LEFT_BRACKET.matcher(s);
+        if (lone.find()) {
+            return lone.replaceFirst(BLANK_TEXT);
+        }
+        return s + BLANK_TEXT;
+    }
 
     /**
      * 题型判定：有选项 -> 选择；大题标明判断 / 题干句尾空括号 -> 判断；
