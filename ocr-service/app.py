@@ -159,6 +159,7 @@ def _merge_lines(a: List[dict], b: List[dict]) -> List[dict]:
                 best, bd = i, d
         if best is None:
             out.append(l2)
+            used.append(False)
             continue
         s1 = float(out[best].get("score") or 0)
         s2 = float(l2.get("score") or 0)
