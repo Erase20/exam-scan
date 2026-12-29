@@ -191,7 +191,7 @@
     </div>
     </template>
 
-    <QuestionEditDialog v-model="editVisible" :question="editQuestion" @saved="onQuestionSaved" />
+    <QuestionEditDialog v-model="editVisible" :question="editQuestion" keep-paper-position @saved="onQuestionSaved" />
     <QuestionPickerDialog v-model="pickerVisible"
                           :title="pickerTarget ? '替换试卷中的这道题' : '从题库添加题目'"
                           :multiple="!pickerTarget" :exclude-ids="existingIds" @confirm="onPicked" />

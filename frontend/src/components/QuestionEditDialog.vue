@@ -95,6 +95,8 @@ const props = defineProps({
   question: { type: Object, default: null },
   // 扫描结果的题目草稿没有数据库 id：表单照常渲染，但保存只回传草稿、不写题库
   draft: { type: Boolean, default: false },
+  // 在已组试卷内编辑小题：改题型后不重新按大题归类，保持小题在卷内原位置
+  keepPaperPosition: { type: Boolean, default: false },
 })
 const emit = defineEmits(['update:modelValue', 'saved'])
 
@@ -223,7 +225,7 @@ async function save() {
       hasImage: images.value.length ? 1 : 0,
       courseNo: form.value.courseNo,
     }
-    const saved = await http.post('/question', body)
+    const saved = await http.post('/question' + (props.keepPaperPosition ? '?keepPaperPosition=true' : ''), body)
     if (removedImages.value.length) {
       try { await http.post('/file/delete', { urls: removedImages.value }) } catch (e) { /* 文件清理失败不影响题目保存 */ }
     }

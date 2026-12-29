@@ -120,7 +120,8 @@ public class QuestionController {
      * 答题详情/错题统计读的是判分快照，不重判就会与新答案不一致。
      */
     @PostMapping
-    public R<Question> save(@RequestBody Question q) {
+    public R<Question> save(@RequestBody Question q,
+                            @RequestParam(required = false, defaultValue = "false") boolean keepPaperPosition) {
         if (q.getId() == null) {
             if (q.getStem() == null || q.getStem().isBlank()) {
                 throw new BizException("题干不能为空");
@@ -139,8 +140,8 @@ public class QuestionController {
             questionMapper.updateById(q);
             String oldType = old == null || old.getQType() == null ? null : old.getQType().trim();
             String newType = q.getQType() == null ? null : q.getQType().trim();
-            // 题型变更时，所有已组试卷中的该题都要移到对应大题
-            if (newType != null && !newType.isEmpty() && !newType.equals(oldType)) {
+            // 题型变更时同步已组试卷归类；从已组试卷内编辑小题时保持其原有位置不归类
+            if (newType != null && !newType.isEmpty() && !newType.equals(oldType) && !keepPaperPosition) {
                 paperService.reclassifyQuestion(q.getId(), newType);
             }
             boolean answerChanged = old != null && !java.util.Objects.equals(
