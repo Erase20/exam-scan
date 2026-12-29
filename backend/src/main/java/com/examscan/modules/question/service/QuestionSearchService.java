@@ -2,7 +2,7 @@ package com.examscan.modules.question.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
-import com.examscan.common.QuestionType;
+import com.examscan.common.QuestionTypeRegistry;
 import com.examscan.modules.question.dto.QuestionQuery;
 import com.examscan.modules.question.entity.Question;
 import com.examscan.modules.question.mapper.QuestionMapper;
@@ -28,6 +28,7 @@ import java.util.stream.Collectors;
 public class QuestionSearchService {
 
     private final QuestionMapper questionMapper;
+    private final QuestionTypeRegistry typeRegistry;
 
     /** 分页条件检索 */
     public Page<Question> search(QuestionQuery q) {
@@ -139,14 +140,14 @@ public class QuestionSearchService {
         w.last("ORDER BY " + head + expr + " " + dir + ", seq ASC, id DESC");
     }
 
-    /** 题型排序表达式：按 QuestionType 声明顺序（即常规卷面顺序）而非字典序 */
+    /** 题型排序表达式：内置按枚举顺序、自定义按创建顺序（都在内置之后），而非字典序 */
     private String typeOrderExpr() {
         StringBuilder sb = new StringBuilder("CASE q_type");
-        int i = 1;
-        for (QuestionType t : QuestionType.values()) {
-            sb.append(" WHEN '").append(t.name()).append("' THEN ").append(i++);
+        for (QuestionTypeRegistry.Option o : typeRegistry.list()) {
+            if (!o.code().matches("[A-Za-z0-9_]+")) continue;
+            sb.append(" WHEN '").append(o.code()).append("' THEN ").append(o.displayOrder());
         }
-        return sb.append(" ELSE ").append(i).append(" END").toString();
+        return sb.append(" ELSE 1000 END").toString();
     }
 
     /**

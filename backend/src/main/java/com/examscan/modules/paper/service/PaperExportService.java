@@ -2,7 +2,7 @@ package com.examscan.modules.paper.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.examscan.common.PaperAnswerUtil;
-import com.examscan.common.QuestionType;
+import com.examscan.common.QuestionTypeRegistry;
 import com.examscan.modules.answer.entity.AnswerSheet;
 import com.examscan.modules.answer.mapper.AnswerSheetMapper;
 import com.examscan.modules.answer.service.AnswerSheetService;
@@ -56,6 +56,7 @@ public class PaperExportService {
     private final QuestionMapper questionMapper;
     private final AnswerSheetService answerSheetService;
     private final AnswerSheetMapper answerSheetMapper;
+    private final QuestionTypeRegistry typeRegistry;
     private final ObjectMapper json = new ObjectMapper();
 
     /** inline 模式下会把答案填入题干空位的题型（填空逐空填；选择/判断填入括号空位） */
@@ -659,7 +660,7 @@ public class PaperExportService {
                 r.createCell(0).setCellValue(prevSection);
                 r.createCell(1).setCellValue(safe(it.getSectionName()));
                 r.createCell(2).setCellValue(no);
-                r.createCell(3).setCellValue(q == null ? "" : QuestionType.of(q.getQType()).getLabel());
+                r.createCell(3).setCellValue(typeRegistry.labelOf(it.getQType()));
                 r.createCell(4).setCellValue(q == null ? "" : briefStem(q.getStem()));
                 r.createCell(5).setCellValue(fmt(it.getScore()));
                 r.createCell(6).setCellValue(it.getQuestionId() == null ? "" : String.valueOf(it.getQuestionId()));

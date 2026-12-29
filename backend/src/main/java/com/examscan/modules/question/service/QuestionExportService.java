@@ -1,6 +1,6 @@
 package com.examscan.modules.question.service;
 
-import com.examscan.common.QuestionType;
+import com.examscan.common.QuestionTypeRegistry;
 import com.examscan.modules.question.dto.QuestionQuery;
 import com.examscan.modules.question.entity.Question;
 import com.examscan.modules.question.mapper.QuestionMapper;
@@ -45,6 +45,7 @@ public class QuestionExportService {
 
     private final QuestionMapper questionMapper;
     private final QuestionSearchService searchService;
+    private final QuestionTypeRegistry typeRegistry;
     private final ObjectMapper json = new ObjectMapper();
 
     /**
@@ -137,7 +138,7 @@ public class QuestionExportService {
     }
 
     private String typeName(String code) {
-        return QuestionType.of(code).getLabel();
+        return typeRegistry.labelOf(code);
     }
 
     private String sourceName(String code) {

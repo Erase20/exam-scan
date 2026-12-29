@@ -3,6 +3,7 @@ package com.examscan.modules.paper.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.examscan.common.BizException;
 import com.examscan.common.QuestionType;
+import com.examscan.common.QuestionTypeRegistry;
 import com.examscan.modules.answer.entity.AnswerSheet;
 import com.examscan.modules.answer.mapper.AnswerSheetMapper;
 import com.examscan.modules.answer.service.AnswerSheetService;
@@ -60,6 +61,7 @@ public class PaperService {
     private final QuestionMapper questionMapper;
     private final AnswerSheetService answerSheetService;
     private final AnswerSheetMapper answerSheetMapper;
+    private final QuestionTypeRegistry typeRegistry;
     private final ObjectMapper json = new ObjectMapper();
 
     @Value("${exam-scan.storage.root:./data/storage}")
@@ -215,21 +217,21 @@ public class PaperService {
         BigDecimal total = BigDecimal.ZERO;
         int count = 0;
 
-        // 大题顺序固定为：填空 → 判断 → 选择 → 解答 → 实验探究 → 作图 → 计算 → 其他
-        // （与试卷、答题卡的卷面习惯一致），不再跟随配置书写顺序
+        // 大题顺序固定为：内置按标准卷面顺序，自定义题型排在内置之后（按创建顺序）
         List<PaperConfig.SectionConfig> sections = new ArrayList<>(cfg.getSections());
-        sections.sort(Comparator.comparingInt(s -> QuestionType.of(s.getQType()).getDisplayOrder()));
+        sections.sort(Comparator.comparingInt(s -> typeRegistry.displayOrderOf(s.getQType())));
         int sectionIdx = 0;
 
         for (PaperConfig.SectionConfig sec : sections) {
             sectionIdx++;
-            QuestionType type = QuestionType.of(sec.getQType());
+            String typeCode = sec.getQType() == null || sec.getQType().isBlank()
+                    ? QuestionType.OTHER.name() : sec.getQType();
             int need = sec.getCount() == null ? 0 : sec.getCount();
             if (need <= 0 && (sec.getQuestionIds() == null || sec.getQuestionIds().isEmpty())) {
                 continue;
             }
             BigDecimal perScore = sec.getScorePerQuestion() == null
-                    ? defaultScore(type) : sec.getScorePerQuestion();
+                    ? typeRegistry.defaultScore(typeCode) : sec.getScorePerQuestion();
 
             List<Question> picked = new ArrayList<>();
 
@@ -247,7 +249,7 @@ public class PaperService {
             // 2) 不足部分自动候选
             if (picked.size() < need) {
                 int remain = need - picked.size();
-                List<Question> candidates = pickCandidates(cfg, type, usedIds);
+                List<Question> candidates = pickCandidates(cfg, typeCode, usedIds);
                 for (Question q : candidates) {
                     if (remain <= 0) {
                         break;
@@ -259,20 +261,20 @@ public class PaperService {
                 }
                 if (remain > 0) {
                     warnings.add(String.format("%s 题量不足，需要 %d 道，实际仅凑到 %d 道",
-                            type.getLabel(), need, picked.size()));
+                            typeRegistry.labelOf(typeCode), need, picked.size()));
                 }
             }
 
             // 3) 写入明细
             String sectionName = sec.getSectionName() == null || sec.getSectionName().isBlank()
-                    ? type.getLabel() : sec.getSectionName();
+                    ? typeRegistry.labelOf(typeCode) : sec.getSectionName();
             for (Question q : picked) {
                 PaperItem item = new PaperItem();
                 item.setPaperId(paper.getId());
                 item.setQuestionId(q.getId());
                 item.setSectionNo(sectionIdx);
                 item.setSectionName(sectionName);
-                item.setQType(type.name());
+                item.setQType(typeCode);
                 item.setSortNo(count + 1);
                 item.setScore(perScore);
                 itemMapper.insert(item);
@@ -304,9 +306,9 @@ public class PaperService {
     /**
      * 候选题目挑选：按难度均衡抽取（避免整卷难度集中）
      */
-    private List<Question> pickCandidates(PaperConfig cfg, QuestionType type, Set<Long> used) {
+    private List<Question> pickCandidates(PaperConfig cfg, String typeCode, Set<Long> used) {
         LambdaQueryWrapper<Question> w = new LambdaQueryWrapper<Question>()
-                .eq(Question::getQType, type.name());
+                .eq(Question::getQType, typeCode);
         if (cfg.getSubject() != null && !cfg.getSubject().isBlank()) {
             w.eq(Question::getSubject, cfg.getSubject());
         }
@@ -375,17 +377,8 @@ public class PaperService {
         return ordered;
     }
 
-    private BigDecimal defaultScore(QuestionType t) {
-        return switch (t) {
-            case CHOICE -> BigDecimal.valueOf(3);
-            case FILL -> BigDecimal.valueOf(2);
-            case JUDGE -> BigDecimal.valueOf(2);
-            case CALC -> BigDecimal.valueOf(6);
-            case ANSWER -> BigDecimal.valueOf(8);
-            case DRAW -> BigDecimal.valueOf(4);
-            case EXPERIMENT -> BigDecimal.valueOf(6);
-            default -> BigDecimal.valueOf(5);
-        };
+    private BigDecimal defaultScore(String code) {
+        return typeRegistry.defaultScore(code);
     }
 
     private static String strip(BigDecimal b) {
@@ -445,7 +438,7 @@ public class PaperService {
             byType.computeIfAbsent(t, k -> new ArrayList<>()).add(p);
         }
         List<String> types = new ArrayList<>(byType.keySet());
-        types.sort(Comparator.comparingInt(t -> QuestionType.of(t).getDisplayOrder()));
+        types.sort(Comparator.comparingInt(typeRegistry::displayOrderOf));
 
         BigDecimal total = BigDecimal.ZERO;
         int count = 0;
@@ -457,7 +450,7 @@ public class PaperService {
                 item.setPaperId(paper.getId());
                 item.setQuestionId(p.question().getId());
                 item.setSectionNo(sectionNo);
-                item.setSectionName(QuestionType.of(type).getLabel());
+                item.setSectionName(typeRegistry.labelOf(type));
                 item.setQType(type);
                 item.setSortNo(count + 1);
                 item.setScore(p.score());
@@ -951,11 +944,13 @@ public class PaperService {
                 .eq(PaperItem::getPaperId, paperId)
                 .orderByAsc(PaperItem::getSectionNo)
                 .orderByAsc(PaperItem::getSortNo));
-        QuestionType type = QuestionType.of(qType == null ? q.getQType() : qType);
+        String typeCode = qType == null || qType.isBlank()
+                ? (q.getQType() == null || q.getQType().isBlank() ? QuestionType.OTHER.name() : q.getQType())
+                : qType;
 
         // 归入同题型的大题，保持「同一题型集中」；没有该题型的大题时新建
         int sectionNo = existing.stream()
-                .filter(i -> type.name().equals(i.getQType()))
+                .filter(i -> typeCode.equals(i.getQType()))
                 .mapToInt(i -> i.getSectionNo() == null ? 0 : i.getSectionNo())
                 .findFirst()
                 .orElseGet(() -> existing.stream()
@@ -969,10 +964,10 @@ public class PaperService {
         item.setPaperId(paperId);
         item.setQuestionId(questionId);
         item.setSectionNo(sectionNo);
-        item.setSectionName(type.getLabel());
-        item.setQType(type.name());
+        item.setSectionName(typeRegistry.labelOf(typeCode));
+        item.setQType(typeCode);
         item.setSortNo(maxSort + 1);
-        item.setScore(score == null ? defaultScore(type) : score);
+        item.setScore(score == null ? typeRegistry.defaultScore(typeCode) : score);
         itemMapper.insert(item);
         recalcTotal(paperId);
         // 追加后按固定题型顺序归位，保证大题顺序始终符合标准卷面
@@ -1055,10 +1050,11 @@ public class PaperService {
         if (dup != null && dup > 0) {
             throw new BizException("该题目已在试卷中");
         }
-        QuestionType type = QuestionType.of(q.getQType());
+        String typeCode = q.getQType() == null || q.getQType().isBlank()
+                ? QuestionType.OTHER.name() : q.getQType();
         it.setQuestionId(questionId);
-        it.setQType(type.name());
-        it.setSectionName(type.getLabel());
+        it.setQType(typeCode);
+        it.setSectionName(typeRegistry.labelOf(typeCode));
         if (score != null) {
             it.setScore(score);
         }
@@ -1076,7 +1072,7 @@ public class PaperService {
         if (questionId == null || newQType == null || newQType.isBlank()) {
             return 0;
         }
-        QuestionType type = QuestionType.of(newQType);
+        String typeCode = newQType.trim();
         List<PaperItem> items = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
                 .eq(PaperItem::getQuestionId, questionId));
         if (items.isEmpty()) {
@@ -1084,9 +1080,9 @@ public class PaperService {
         }
         Set<Long> paperIds = new LinkedHashSet<>();
         for (PaperItem it : items) {
-            if (!type.name().equals(it.getQType())) {
-                it.setQType(type.name());
-                it.setSectionName(type.getLabel());
+            if (!typeCode.equals(it.getQType())) {
+                it.setQType(typeCode);
+                it.setSectionName(typeRegistry.labelOf(typeCode));
                 itemMapper.updateById(it);
             }
             paperIds.add(it.getPaperId());
@@ -1135,22 +1131,27 @@ public class PaperService {
         if (items.isEmpty()) {
             return 0;
         }
-        // 按固定题型顺序分组：FILL→1, JUDGE→2, CHOICE→3 ...
-        Map<Integer, List<PaperItem>> byOrder = new LinkedHashMap<>();
+        // 按题型分组（内置题型与自定义题型各成一组，组内顺序遵循标准大题顺序）
+        Map<String, List<PaperItem>> byType = new LinkedHashMap<>();
         for (PaperItem it : items) {
-            int order = QuestionType.of(it.getQType()).getDisplayOrder();
-            byOrder.computeIfAbsent(order, k -> new ArrayList<>()).add(it);
+            String code = it.getQType() == null || it.getQType().isBlank()
+                    ? QuestionType.OTHER.name() : it.getQType();
+            byType.computeIfAbsent(code, k -> new ArrayList<>()).add(it);
         }
-        List<Integer> orders = new ArrayList<>(byOrder.keySet());
-        Collections.sort(orders);
+        List<String> types = new ArrayList<>(byType.keySet());
+        types.sort(Comparator.comparingInt((String c) -> typeRegistry.displayOrderOf(c))
+                .thenComparing(Comparator.naturalOrder()));
         int sectionNo = 0;
-        for (int order : orders) {
+        for (String qType : types) {
             sectionNo++;
-            // 用组内首题的题型取标准大题名（同题型归一组，组名一致）
-            String qType = byOrder.get(order).get(0).getQType();
-            String sectionName = QuestionType.labelOf(qType);
+            List<PaperItem> group = byType.get(qType);
+            // 组内大题名一致时保留（如用户在卷内改过大题名），否则回退到题型标准名
+            String first = group.get(0).getSectionName();
+            String sectionName = first != null && !first.isBlank()
+                    && group.stream().allMatch(it -> first.equals(it.getSectionName()))
+                    ? first : typeRegistry.labelOf(qType);
             int sortNo = 0;
-            for (PaperItem it : byOrder.get(order)) {
+            for (PaperItem it : group) {
                 it.setSectionNo(sectionNo);
                 it.setSectionName(sectionName);
                 it.setSortNo(++sortNo);
@@ -1158,6 +1159,54 @@ public class PaperService {
             }
         }
         return items.size();
+    }
+
+    /**
+     * 修改试卷中某个大题的题型（仅作用于本卷该大题，不改题库题目、不影响其他试卷/题型）。
+     * 大题位置与卷内小题顺序保持不变；若已生成答题卡则同步重新排版。
+     *
+     * @param sectionName 可选，留空则使用新题型的标准名称
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> updateSectionType(Long paperId, Integer sectionNo,
+                                                 String qType, String sectionName) {
+        if (paperMapper.selectById(paperId) == null) {
+            throw new BizException("试卷不存在");
+        }
+        if (sectionNo == null || qType == null || !typeRegistry.isValid(qType)) {
+            throw new BizException("请选择有效的题型");
+        }
+        List<PaperItem> items = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
+                .eq(PaperItem::getPaperId, paperId)
+                .eq(PaperItem::getSectionNo, sectionNo));
+        if (items.isEmpty()) {
+            throw new BizException("该大题不存在");
+        }
+        String name = sectionName == null || sectionName.isBlank()
+                ? typeRegistry.labelOf(qType) : sectionName.trim();
+        if (name.length() > 100) {
+            throw new BizException("大题名称不能超过 100 字");
+        }
+        int updated = 0;
+        for (PaperItem it : items) {
+            if (!qType.equals(it.getQType()) || !name.equals(it.getSectionName())) {
+                it.setQType(qType);
+                it.setSectionName(name);
+                itemMapper.updateById(it);
+                updated++;
+            }
+        }
+        int sheets = 0;
+        Long cnt = answerSheetMapper.selectCount(new LambdaQueryWrapper<AnswerSheet>()
+                .eq(AnswerSheet::getPaperId, paperId)
+                .eq(AnswerSheet::getDeleted, 0));
+        if (cnt != null && cnt > 0) {
+            sheets = regenerateSheets(paperId);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("updated", updated);
+        out.put("sheetsRegenerated", sheets);
+        return out;
     }
 
     /** 删除该试卷的旧答题卡，并重新生成一张，使答题卡顺序与试卷保持一致 */

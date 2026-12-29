@@ -53,13 +53,15 @@
 <script setup>
 import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute } from 'vue-router'
-import { Menu, Close, Fold, Expand, Odometer, Camera, Collection, Document, Grid, Checked, UploadFilled, DataAnalysis, User } from '@element-plus/icons-vue'
+import { Menu, Close, Fold, Expand, Odometer, Camera, Collection, CollectionTag, Document, Grid, Checked, UploadFilled, DataAnalysis, User } from '@element-plus/icons-vue'
 import { isMobile } from './utils/mobile'
+import { loadQuestionTypes } from './api'
 
 const menus = [
   { path: '/', icon: Odometer, label: '工作台' },
   { path: '/scan', icon: Camera, label: '扫描识别' },
   { path: '/questions', icon: Collection, label: '题库搜题' },
+  { path: '/question-types', icon: CollectionTag, label: '题型管理' },
   { path: '/import', icon: UploadFilled, label: '文档导入' },
   { path: '/papers', icon: Document, label: '智能组卷' },
   { path: '/sheets', icon: Grid, label: '答题卡' },
@@ -85,7 +87,10 @@ const onResize = () => { mobile.value = isMobile() }
 
 watch(() => route.path, () => { menuOpen.value = false })
 
-onMounted(() => window.addEventListener('resize', onResize))
+onMounted(() => {
+  window.addEventListener('resize', onResize)
+  loadQuestionTypes()
+})
 onBeforeUnmount(() => window.removeEventListener('resize', onResize))
 </script>
 

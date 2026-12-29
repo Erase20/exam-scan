@@ -181,6 +181,20 @@ CREATE TABLE paper_item (
 -- ALTER TABLE paper ADD COLUMN folder_id BIGINT DEFAULT NULL COMMENT '所属文件夹';
 
 -- ------------------------------------------------------------
+-- 自定义题型（旧库升级执行以下建表语句；内置题型仍由 QuestionType 枚举定义）
+-- ------------------------------------------------------------
+-- CREATE TABLE IF NOT EXISTS question_type (
+--     id             BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+--     code           VARCHAR(40)  NOT NULL                COMMENT '题型编码, 如 CUSTOM_1（与内置枚举不冲突）',
+--     name           VARCHAR(50)  NOT NULL                COMMENT '题型名称, 如 连线题',
+--     display_order  INT          NOT NULL DEFAULT 9      COMMENT '大题显示顺序(排在内置题型之后)',
+--     create_time    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+--     PRIMARY KEY (id),
+--     UNIQUE KEY uk_qt_code (code),
+--     UNIQUE KEY uk_qt_name (name)
+-- ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自定义题型';
+
+-- ------------------------------------------------------------
 -- 6. 答题卡模板
 -- ------------------------------------------------------------
 DROP TABLE IF EXISTS answer_sheet;

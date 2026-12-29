@@ -125,6 +125,7 @@
         <el-button size="small" text type="primary"
                    :disabled="secIdx === Object.keys(sections).length - 1"
                    @click="moveSection(secNo, 'down')">↓ 下移大题</el-button>
+        <el-button size="small" text type="warning" @click="openSectionType(secNo)">修改题型</el-button>
       </h3>
       <div v-for="(row, idx) in items" :key="row.item.id" class="q-row"
            :class="{ 'drag-over': dragOverSec === secNo && dragOverIdx === idx }"
@@ -179,14 +180,34 @@
     <QuestionPickerDialog v-model="pickerVisible"
                           :title="pickerTarget ? '替换试卷中的这道题' : '从题库添加题目'"
                           :multiple="!pickerTarget" :exclude-ids="existingIds" @confirm="onPicked" />
+
+    <el-dialog v-model="secTypeVisible" title="修改大题题型" width="440px">
+      <el-form label-width="86px">
+        <el-form-item label="大题题型">
+          <el-select v-model="secTypeForm.qType" style="width:100%">
+            <el-option v-for="o in Q_TYPE_OPTIONS" :key="o.code" :label="o.label" :value="o.code" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="大题名称">
+          <el-input v-model="secTypeForm.sectionName" placeholder="留空则使用题型名称" maxlength="100" />
+        </el-form-item>
+      </el-form>
+      <div style="color:#909399;font-size:12px;line-height:1.7">
+        只修改本卷这一大题，题库中的题目与其他试卷不受影响；已生成的答题卡会同步重新排版。
+      </div>
+      <template #footer>
+        <el-button @click="secTypeVisible = false">取消</el-button>
+        <el-button type="primary" :loading="secTypeSaving" @click="saveSectionType">保存</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
-import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import http, { Q_TYPE_LABELS } from '../api'
+import http, { Q_TYPE_LABELS, Q_TYPE_OPTIONS } from '../api'
 import QuestionEditDialog from '../components/QuestionEditDialog.vue'
 import QuestionPickerDialog from '../components/QuestionPickerDialog.vue'
 
@@ -205,6 +226,8 @@ let autoScrollEl = null
 let autoScrollSpeed = 0
 const editVisible = ref(false); const editQuestion = ref(null)
 const pickerVisible = ref(false); const pickerTarget = ref(null)  // null=添加题目，row=替换该题
+const secTypeVisible = ref(false); const secTypeSaving = ref(false)
+const secTypeForm = reactive({ sectionNo: null, qType: '', sectionName: '' })
 // ---------- 试卷预览 ----------
 const preview = ref(false)
 const showAnswer = ref(false)
@@ -702,6 +725,29 @@ async function shuffleItems() {
     ElMessage.success(`已随机打乱各大题内的小题顺序${on ? `，${on} 道选择题的选项也已重排` : ''}${n > 0 ? `，${n} 张答题卡已同步重新排版` : ''}`)
     await load()
   } catch (e) { /* 拦截器提示 */ } finally { shuffling.value = false }
+}
+
+function openSectionType(secNo) {
+  const group = sections.value[secNo]
+  if (!group || !group.length) return
+  secTypeForm.sectionNo = Number(secNo)
+  secTypeForm.qType = group[0].item.qType || 'OTHER'
+  secTypeForm.sectionName = group[0].item.sectionName || ''
+  secTypeVisible.value = true
+}
+
+async function saveSectionType() {
+  secTypeSaving.value = true
+  try {
+    const r = await http.post(`/paper/${paper.value.id}/section-type`, {
+      sectionNo: secTypeForm.sectionNo,
+      qType: secTypeForm.qType,
+      sectionName: secTypeForm.sectionName,
+    })
+    secTypeVisible.value = false
+    ElMessage.success(`大题题型已修改${r?.sheetsRegenerated ? `，${r.sheetsRegenerated} 张答题卡已同步重排` : ''}`)
+    await load()
+  } catch (e) { /* 错误提示由拦截器统一弹出 */ } finally { secTypeSaving.value = false }
 }
 
 async function moveSection(secNo, direction) {

@@ -180,3 +180,14 @@ CREATE TABLE IF NOT EXISTS paper_folder (
     create_time TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 ALTER TABLE paper ADD COLUMN IF NOT EXISTS folder_id BIGINT;
+
+-- ------------------------------------------------------------
+-- 自定义题型（内置题型仍由 QuestionType 枚举定义，本表只存用户新增的题型）
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS question_type (
+    id             BIGINT AUTO_INCREMENT PRIMARY KEY,
+    code           VARCHAR(40) NOT NULL,
+    name           VARCHAR(50) NOT NULL,
+    display_order  INT DEFAULT 9,
+    create_time    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);

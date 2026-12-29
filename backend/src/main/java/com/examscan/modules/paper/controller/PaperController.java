@@ -161,6 +161,18 @@ public class PaperController {
         return R.ok(paperService.shuffleItems(id));
     }
 
+    /** 修改试卷中某个大题的题型/名称（仅本卷生效，不改题库题目） */
+    @PostMapping("/{id}/section-type")
+    public R<Map<String, Object>> updateSectionType(@PathVariable Long id,
+                                                    @RequestBody Map<String, Object> body) {
+        Integer sectionNo = body == null || body.get("sectionNo") == null
+                ? null : Integer.valueOf(String.valueOf(body.get("sectionNo")));
+        String qType = body == null ? null : String.valueOf(body.get("qType") == null ? "" : body.get("qType"));
+        String sectionName = body == null ? null
+                : (body.get("sectionName") == null ? null : String.valueOf(body.get("sectionName")));
+        return R.ok(paperService.updateSectionType(id, sectionNo, qType, sectionName));
+    }
+
     /** 前后调换大题位置：小题跟随，答题卡同步重排 */
     @PostMapping("/{id}/section-move")
     public R<Map<String, Object>> moveSection(@PathVariable Long id,

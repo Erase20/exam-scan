@@ -125,7 +125,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import http from '../api'
+import http, { Q_TYPE_LABELS } from '../api'
 
 const route = useRoute()
 const papers = ref([])
@@ -179,7 +179,7 @@ const displaySubj = computed(() => {
   return details.value.filter(isManual).reduce((s, d) => s + (Number(d.gotScore) || 0), 0)
 })
 
-const typeLabel = t => ({ CHOICE: '选择', FILL: '填空', JUDGE: '判断', ANSWER: '解答', CALC: '计算', EXPERIMENT: '实验', DRAW: '作图', OTHER: '其他' }[t] || t || '题')
+const typeLabel = t => (Q_TYPE_LABELS[t] ? Q_TYPE_LABELS[t].replace(/题$/, '') : (t || '题'))
 const verdictLabel = v => ({ CORRECT: '对', WRONG: '错', BLANK: '空', MULTI: '多涂', PART: '部分分', MANUAL: '待判' }[v] || v || '—')
 const verdictClass = v => ({ CORRECT: 'vc-ok', WRONG: 'vc-bad', BLANK: 'vc-gray', MULTI: 'vc-warn', PART: 'vc-warn', MANUAL: 'vc-warn' }[v] || 'vc-gray')
 const isManual = d => d.verdict === 'MANUAL' || d.qType === 'ANSWER' || d.qType === 'CALC'
