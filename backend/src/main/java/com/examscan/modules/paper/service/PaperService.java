@@ -13,9 +13,11 @@ import com.examscan.modules.paper.dto.PaperConfig;
 import com.examscan.modules.paper.entity.Paper;
 import com.examscan.modules.paper.entity.PaperFolder;
 import com.examscan.modules.paper.entity.PaperItem;
+import com.examscan.modules.paper.entity.PaperSection;
 import com.examscan.modules.paper.mapper.PaperFolderMapper;
 import com.examscan.modules.paper.mapper.PaperItemMapper;
 import com.examscan.modules.paper.mapper.PaperMapper;
+import com.examscan.modules.paper.mapper.PaperSectionMapper;
 import com.examscan.modules.question.entity.Question;
 import com.examscan.modules.question.mapper.QuestionMapper;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -61,6 +63,7 @@ public class PaperService {
     private final QuestionMapper questionMapper;
     private final AnswerSheetService answerSheetService;
     private final AnswerSheetMapper answerSheetMapper;
+    private final PaperSectionMapper sectionMapper;
     private final QuestionTypeRegistry typeRegistry;
     private final ObjectMapper json = new ObjectMapper();
 
@@ -532,17 +535,75 @@ public class PaperService {
             m.put("question", q);
             rows.add(m);
         }
-        // 按大题分组
+        // 按大题分组（仅含已有小题的大题）
         Map<Integer, List<Map<String, Object>>> sections = new LinkedHashMap<>();
         for (Map<String, Object> r : rows) {
             PaperItem it = (PaperItem) r.get("item");
             sections.computeIfAbsent(it.getSectionNo(), k -> new ArrayList<>()).add(r);
         }
+        // 兼容历史试卷：按 paper_item 补齐大题定义；含空大题的大题列表供编辑页展示
+        List<PaperSection> secs = syncSections(paperId);
+        Map<Integer, Integer> counts = new HashMap<>();
+        for (PaperItem it : items) {
+            counts.merge(it.getSectionNo(), 1, Integer::sum);
+        }
+        List<Map<String, Object>> sectionList = new ArrayList<>();
+        for (PaperSection ps : secs) {
+            Map<String, Object> sm = new LinkedHashMap<>();
+            sm.put("sectionNo", ps.getSectionNo());
+            sm.put("sectionName", ps.getSectionName());
+            sm.put("qType", ps.getQType());
+            sm.put("count", counts.getOrDefault(ps.getSectionNo(), 0));
+            sectionList.add(sm);
+        }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("paper", paper);
         out.put("items", rows);
         out.put("sections", sections);
+        out.put("sectionList", sectionList);
         return out;
+    }
+
+    /**
+     * 同步大题定义：兼容没有 paper_section 记录的历史试卷（按 paper_item 的分段补齐）。
+     * 已有空大题定义不会被删除。返回按 sectionNo 升序的大题定义列表。
+     */
+    private List<PaperSection> syncSections(Long paperId) {
+        List<PaperSection> secs = sectionMapper.selectList(new LambdaQueryWrapper<PaperSection>()
+                .eq(PaperSection::getPaperId, paperId)
+                .orderByAsc(PaperSection::getSectionNo)
+                .orderByAsc(PaperSection::getId));
+        Set<Integer> defined = secs.stream().map(PaperSection::getSectionNo).collect(Collectors.toSet());
+        List<PaperItem> items = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
+                .eq(PaperItem::getPaperId, paperId)
+                .orderByAsc(PaperItem::getSectionNo)
+                .orderByAsc(PaperItem::getSortNo));
+        Map<Integer, PaperItem> firstBySec = new LinkedHashMap<>();
+        for (PaperItem it : items) {
+            int no = it.getSectionNo() == null ? 1 : it.getSectionNo();
+            firstBySec.putIfAbsent(no, it);
+        }
+        boolean inserted = false;
+        for (Map.Entry<Integer, PaperItem> e : firstBySec.entrySet()) {
+            if (!defined.contains(e.getKey())) {
+                PaperItem sample = e.getValue();
+                PaperSection ps = new PaperSection();
+                ps.setPaperId(paperId);
+                ps.setSectionNo(e.getKey());
+                ps.setSectionName(sample.getSectionName() == null || sample.getSectionName().isBlank()
+                        ? typeRegistry.labelOf(sample.getQType()) : sample.getSectionName());
+                ps.setQType(sample.getQType() == null || sample.getQType().isBlank()
+                        ? QuestionType.OTHER.name() : sample.getQType());
+                sectionMapper.insert(ps);
+                secs.add(ps);
+                inserted = true;
+            }
+        }
+        if (inserted) {
+            secs.sort(Comparator.comparingInt(PaperSection::getSectionNo)
+                    .thenComparingLong(PaperSection::getId));
+        }
+        return secs;
     }
 
     /** 调整某题分值 */
@@ -769,35 +830,39 @@ public class PaperService {
         return out;
     }
 
-    /** 前后调换两个大题：重映射 sectionNo，小题跟随，大题内小题顺序不变 */
+    /** 前后调换两个大题：重映射 sectionNo，小题跟随，大题内小题顺序不变（含空大题） */
     @Transactional(rollbackFor = Exception.class)
     public Map<String, Object> moveSection(Long paperId, Integer sectionNo, String direction) {
-        List<PaperItem> items = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
-                .eq(PaperItem::getPaperId, paperId)
-                .orderByAsc(PaperItem::getSectionNo)
-                .orderByAsc(PaperItem::getSortNo));
-        if (items.isEmpty()) {
-            throw new BizException("试卷还没有题目");
+        List<PaperSection> secs = syncSections(paperId);
+        if (secs.isEmpty()) {
+            throw new BizException("试卷还没有大题");
         }
-        List<Integer> secs = new ArrayList<>();
-        for (PaperItem it : items) {
-            if (!secs.contains(it.getSectionNo())) secs.add(it.getSectionNo());
-        }
-        int idx = secs.indexOf(sectionNo);
+        List<Integer> nos = secs.stream().map(PaperSection::getSectionNo).collect(Collectors.toList());
+        int idx = nos.indexOf(sectionNo);
         if (idx < 0) {
             throw new BizException("大题不存在");
         }
         int target = "up".equalsIgnoreCase(direction) ? idx - 1 : "down".equalsIgnoreCase(direction) ? idx + 1 : -1;
-        if (target < 0 || target >= secs.size()) {
+        if (target < 0 || target >= nos.size()) {
             Map<String, Object> noop = new LinkedHashMap<>();
             noop.put("changed", 0);
             noop.put("sheetsRegenerated", 0);
             return noop;
         }
-        Collections.swap(secs, idx, target);
+        Collections.swap(nos, idx, target);
         Map<Integer, Integer> remap = new LinkedHashMap<>();
-        for (int i = 0; i < secs.size(); i++) remap.put(secs.get(i), i + 1);
+        for (int i = 0; i < nos.size(); i++) remap.put(nos.get(i), i + 1);
         int changed = 0;
+        for (PaperSection ps : secs) {
+            Integer next = remap.get(ps.getSectionNo());
+            if (next != null && !Objects.equals(ps.getSectionNo(), next)) {
+                ps.setSectionNo(next);
+                sectionMapper.updateById(ps);
+                changed++;
+            }
+        }
+        List<PaperItem> items = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
+                .eq(PaperItem::getPaperId, paperId));
         for (PaperItem it : items) {
             Integer next = remap.get(it.getSectionNo());
             if (next != null && !Objects.equals(it.getSectionNo(), next)) {
@@ -948,14 +1013,8 @@ public class PaperService {
                 ? (q.getQType() == null || q.getQType().isBlank() ? QuestionType.OTHER.name() : q.getQType())
                 : qType;
 
-        // 归入同题型的大题，保持「同一题型集中」；没有该题型的大题时新建
-        int sectionNo = existing.stream()
-                .filter(i -> typeCode.equals(i.getQType()))
-                .mapToInt(i -> i.getSectionNo() == null ? 0 : i.getSectionNo())
-                .findFirst()
-                .orElseGet(() -> existing.stream()
-                        .mapToInt(i -> i.getSectionNo() == null ? 0 : i.getSectionNo())
-                        .max().orElse(0) + 1);
+        // 归入同题型的大题定义（含空大题）；没有该题型的大题时新建
+        PaperSection sec = findOrCreateSectionForType(paperId, typeCode);
         int maxSort = existing.stream()
                 .mapToInt(i -> i.getSortNo() == null ? 0 : i.getSortNo())
                 .max().orElse(0);
@@ -963,8 +1022,8 @@ public class PaperService {
         PaperItem item = new PaperItem();
         item.setPaperId(paperId);
         item.setQuestionId(questionId);
-        item.setSectionNo(sectionNo);
-        item.setSectionName(typeRegistry.labelOf(typeCode));
+        item.setSectionNo(sec.getSectionNo());
+        item.setSectionName(sec.getSectionName());
         item.setQType(typeCode);
         item.setSortNo(maxSort + 1);
         item.setScore(score == null ? typeRegistry.defaultScore(typeCode) : score);
@@ -1052,9 +1111,11 @@ public class PaperService {
         }
         String typeCode = q.getQType() == null || q.getQType().isBlank()
                 ? QuestionType.OTHER.name() : q.getQType();
+        PaperSection sec = findOrCreateSectionForType(it.getPaperId(), typeCode);
         it.setQuestionId(questionId);
         it.setQType(typeCode);
-        it.setSectionName(typeRegistry.labelOf(typeCode));
+        it.setSectionNo(sec.getSectionNo());
+        it.setSectionName(sec.getSectionName());
         if (score != null) {
             it.setScore(score);
         }
@@ -1080,12 +1141,21 @@ public class PaperService {
         }
         Set<Long> paperIds = new LinkedHashSet<>();
         for (PaperItem it : items) {
-            if (!typeCode.equals(it.getQType())) {
+            paperIds.add(it.getPaperId());
+        }
+        // 按试卷分别找到或新建目标题型的大题定义，再归位并重排
+        Map<Long, PaperSection> targetByPaper = new LinkedHashMap<>();
+        for (Long paperId : paperIds) {
+            targetByPaper.put(paperId, findOrCreateSectionForType(paperId, typeCode));
+        }
+        for (PaperItem it : items) {
+            PaperSection sec = targetByPaper.get(it.getPaperId());
+            if (!typeCode.equals(it.getQType()) || !Objects.equals(it.getSectionNo(), sec.getSectionNo())) {
                 it.setQType(typeCode);
-                it.setSectionName(typeRegistry.labelOf(typeCode));
+                it.setSectionNo(sec.getSectionNo());
+                it.setSectionName(sec.getSectionName());
                 itemMapper.updateById(it);
             }
-            paperIds.add(it.getPaperId());
         }
         for (Long paperId : paperIds) {
             reorderPaper(paperId);
@@ -1117,8 +1187,27 @@ public class PaperService {
         return out;
     }
 
+    /** 找到试卷中首个指定题型的大题定义；没有则在该试卷末尾新建一个 */
+    private PaperSection findOrCreateSectionForType(Long paperId, String typeCode) {
+        String code = typeCode == null || typeCode.isBlank() ? QuestionType.OTHER.name() : typeCode.trim();
+        List<PaperSection> secs = syncSections(paperId);
+        for (PaperSection ps : secs) {
+            if (code.equals(ps.getQType())) {
+                return ps;
+            }
+        }
+        PaperSection ps = new PaperSection();
+        ps.setPaperId(paperId);
+        ps.setSectionNo(secs.stream().mapToInt(PaperSection::getSectionNo).max().orElse(0) + 1);
+        ps.setSectionName(typeRegistry.labelOf(code));
+        ps.setQType(code);
+        sectionMapper.insert(ps);
+        return ps;
+    }
+
     /**
-     * 把单份试卷的大题按固定题型顺序重排 sectionNo（同题型归一组，组间按 displayOrder 递增）。
+     * 把单份试卷的大题按固定题型顺序重排 sectionNo（大题定义含空大题，组间按 displayOrder 递增）。
+     * 自定义大题名称与空大题均保留；同名同题型的大题保持原有相对顺序。
      *
      * @return 该试卷题目数（0 表示空卷，无需处理）
      */
@@ -1131,30 +1220,29 @@ public class PaperService {
         if (items.isEmpty()) {
             return 0;
         }
-        // 按题型分组（内置题型与自定义题型各成一组，组内顺序遵循标准大题顺序）
-        Map<String, List<PaperItem>> byType = new LinkedHashMap<>();
-        for (PaperItem it : items) {
-            String code = it.getQType() == null || it.getQType().isBlank()
-                    ? QuestionType.OTHER.name() : it.getQType();
-            byType.computeIfAbsent(code, k -> new ArrayList<>()).add(it);
+        // 以大题定义为准（含空大题），按题型标准顺序排布
+        List<PaperSection> secs = syncSections(paperId);
+        secs.sort(Comparator.comparingInt((PaperSection s) ->
+                typeRegistry.displayOrderOf(s.getQType()))
+                .thenComparingInt(PaperSection::getSectionNo));
+        Map<Integer, Integer> remap = new LinkedHashMap<>();
+        for (int i = 0; i < secs.size(); i++) {
+            int newNo = i + 1;
+            remap.put(secs.get(i).getSectionNo(), newNo);
+            if (newNo != secs.get(i).getSectionNo()) {
+                secs.get(i).setSectionNo(newNo);
+                sectionMapper.updateById(secs.get(i));
+            }
         }
-        List<String> types = new ArrayList<>(byType.keySet());
-        types.sort(Comparator.comparingInt((String c) -> typeRegistry.displayOrderOf(c))
-                .thenComparing(Comparator.naturalOrder()));
-        int sectionNo = 0;
-        for (String qType : types) {
-            sectionNo++;
-            List<PaperItem> group = byType.get(qType);
-            // 组内大题名一致时保留（如用户在卷内改过大题名），否则回退到题型标准名
-            String first = group.get(0).getSectionName();
-            String sectionName = first != null && !first.isBlank()
-                    && group.stream().allMatch(it -> first.equals(it.getSectionName()))
-                    ? first : typeRegistry.labelOf(qType);
-            int sortNo = 0;
-            for (PaperItem it : group) {
-                it.setSectionNo(sectionNo);
-                it.setSectionName(sectionName);
-                it.setSortNo(++sortNo);
+        for (PaperItem it : items) {
+            Integer next = remap.get(it.getSectionNo());
+            if (next == null) continue;
+            PaperSection def = secs.get(next - 1);
+            String name = def.getSectionName() == null || def.getSectionName().isBlank()
+                    ? typeRegistry.labelOf(def.getQType()) : def.getSectionName();
+            if (!Objects.equals(it.getSectionNo(), next) || !name.equals(it.getSectionName())) {
+                it.setSectionNo(next);
+                it.setSectionName(name);
                 itemMapper.updateById(it);
             }
         }
@@ -1162,8 +1250,8 @@ public class PaperService {
     }
 
     /**
-     * 修改试卷中某个大题的题型（仅作用于本卷该大题，不改题库题目、不影响其他试卷/题型）。
-     * 大题位置与卷内小题顺序保持不变；若已生成答题卡则同步重新排版。
+     * 修改试卷中某个大题的题型与名称（仅作用于本卷该大题，不改题库题目、不影响其他试卷/题型）。
+     * 大题位置与卷内小题顺序保持不变；允许作用于空大题；若已生成答题卡则同步重新排版。
      *
      * @param sectionName 可选，留空则使用新题型的标准名称
      */
@@ -1176,10 +1264,10 @@ public class PaperService {
         if (sectionNo == null || qType == null || !typeRegistry.isValid(qType)) {
             throw new BizException("请选择有效的题型");
         }
-        List<PaperItem> items = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
-                .eq(PaperItem::getPaperId, paperId)
-                .eq(PaperItem::getSectionNo, sectionNo));
-        if (items.isEmpty()) {
+        List<PaperSection> secs = syncSections(paperId);
+        PaperSection sec = secs.stream().filter(s -> Objects.equals(s.getSectionNo(), sectionNo))
+                .findFirst().orElse(null);
+        if (sec == null) {
             throw new BizException("该大题不存在");
         }
         String name = sectionName == null || sectionName.isBlank()
@@ -1187,6 +1275,14 @@ public class PaperService {
         if (name.length() > 100) {
             throw new BizException("大题名称不能超过 100 字");
         }
+        if (!qType.equals(sec.getQType()) || !name.equals(sec.getSectionName())) {
+            sec.setQType(qType);
+            sec.setSectionName(name);
+            sectionMapper.updateById(sec);
+        }
+        List<PaperItem> items = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
+                .eq(PaperItem::getPaperId, paperId)
+                .eq(PaperItem::getSectionNo, sectionNo));
         int updated = 0;
         for (PaperItem it : items) {
             if (!qType.equals(it.getQType()) || !name.equals(it.getSectionName())) {
@@ -1205,6 +1301,192 @@ public class PaperService {
         }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("updated", updated);
+        out.put("sheetsRegenerated", sheets);
+        return out;
+    }
+
+    /**
+     * 在试卷末尾新增一个大题名称（允许暂时没有小题，可随后拖入其它大题的小题）。
+     * 仅作用于本卷大题定义，不触碰题库题目与题型。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> addSection(Long paperId, String sectionName, String qType) {
+        if (paperMapper.selectById(paperId) == null) {
+            throw new BizException("试卷不存在");
+        }
+        String name = sectionName == null ? "" : sectionName.trim();
+        if (name.isEmpty()) {
+            throw new BizException("大题名称不能为空");
+        }
+        if (name.length() > 100) {
+            throw new BizException("大题名称不能超过 100 字");
+        }
+        String code = qType == null || qType.isBlank() ? QuestionType.OTHER.name() : qType.trim();
+        if (!typeRegistry.isValid(code)) {
+            throw new BizException("请选择有效的题型");
+        }
+        List<PaperSection> secs = syncSections(paperId);
+        int nextNo = secs.stream().mapToInt(PaperSection::getSectionNo).max().orElse(0) + 1;
+        PaperSection ps = new PaperSection();
+        ps.setPaperId(paperId);
+        ps.setSectionNo(nextNo);
+        ps.setSectionName(name);
+        ps.setQType(code);
+        sectionMapper.insert(ps);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("sectionNo", nextNo);
+        out.put("sectionName", name);
+        out.put("qType", code);
+        return out;
+    }
+
+    /**
+     * 删除试卷中的一个大题名称：仅当该大题下没有任何小题时允许删除。
+     * 删除后重新编号其余大题与小题的 sectionNo，保持连续；不触碰题库题目。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> deleteSection(Long paperId, Integer sectionNo) {
+        if (paperMapper.selectById(paperId) == null) {
+            throw new BizException("试卷不存在");
+        }
+        List<PaperSection> secs = syncSections(paperId);
+        if (sectionNo == null || secs.stream().noneMatch(s -> Objects.equals(s.getSectionNo(), sectionNo))) {
+            throw new BizException("该大题不存在");
+        }
+        Long cnt = itemMapper.selectCount(new LambdaQueryWrapper<PaperItem>()
+                .eq(PaperItem::getPaperId, paperId)
+                .eq(PaperItem::getSectionNo, sectionNo));
+        if (cnt != null && cnt > 0) {
+            throw new BizException("该大题下还有 " + cnt + " 道小题，请先移走小题再删除大题名称");
+        }
+        sectionMapper.delete(new LambdaQueryWrapper<PaperSection>()
+                .eq(PaperSection::getPaperId, paperId)
+                .eq(PaperSection::getSectionNo, sectionNo));
+        // 重新编号大题定义与小题的 sectionNo，保证连续（1..N）
+        List<PaperSection> rest = sectionMapper.selectList(new LambdaQueryWrapper<PaperSection>()
+                .eq(PaperSection::getPaperId, paperId)
+                .orderByAsc(PaperSection::getSectionNo)
+                .orderByAsc(PaperSection::getId));
+        Map<Integer, Integer> remap = new LinkedHashMap<>();
+        for (int i = 0; i < rest.size(); i++) {
+            int newNo = i + 1;
+            remap.put(rest.get(i).getSectionNo(), newNo);
+            if (newNo != rest.get(i).getSectionNo()) {
+                rest.get(i).setSectionNo(newNo);
+                sectionMapper.updateById(rest.get(i));
+            }
+        }
+        List<PaperItem> items = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
+                .eq(PaperItem::getPaperId, paperId));
+        for (PaperItem it : items) {
+            Integer next = remap.get(it.getSectionNo());
+            if (next != null && !Objects.equals(it.getSectionNo(), next)) {
+                it.setSectionNo(next);
+                itemMapper.updateById(it);
+            }
+        }
+        int sheets = 0;
+        Long sheetCnt = answerSheetMapper.selectCount(new LambdaQueryWrapper<AnswerSheet>()
+                .eq(AnswerSheet::getPaperId, paperId)
+                .eq(AnswerSheet::getDeleted, 0));
+        if (sheetCnt != null && sheetCnt > 0) {
+            sheets = regenerateSheets(paperId);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("deleted", true);
+        out.put("sheetsRegenerated", sheets);
+        return out;
+    }
+
+    /**
+     * 把某道试卷小题拖入目标大题（可跨大题，也可在目标大题内指定插入位置）。
+     * 只改 paper_item 的 sectionNo/sectionName/qType/sortNo 与两段的小题顺序，
+     * 不修改题库中的题目及其题型；若已生成答题卡则同步重新排版。
+     *
+     * @param itemId      paper_item.id
+     * @param targetSecNo 目标大题序号
+     * @param index       插入到目标大题的第几个位置（0 起，null=末尾）
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public Map<String, Object> moveItemToSection(Long paperId, Long itemId,
+                                                 Integer targetSecNo, Integer index) {
+        if (paperMapper.selectById(paperId) == null) {
+            throw new BizException("试卷不存在");
+        }
+        PaperItem moved = itemId == null ? null : itemMapper.selectById(itemId);
+        if (moved == null || !paperId.equals(moved.getPaperId())) {
+            throw new BizException("题目不属于当前试卷");
+        }
+        List<PaperSection> secs = syncSections(paperId);
+        PaperSection target = secs.stream().filter(s -> Objects.equals(s.getSectionNo(), targetSecNo))
+                .findFirst().orElse(null);
+        if (target == null) {
+            throw new BizException("目标大题不存在");
+        }
+        int fromSec = moved.getSectionNo() == null ? 1 : moved.getSectionNo();
+        String targetName = target.getSectionName() == null || target.getSectionName().isBlank()
+                ? typeRegistry.labelOf(target.getQType()) : target.getSectionName();
+
+        if (fromSec == targetSecNo) {
+            // 同一大题内换位：沿用现有重排逻辑
+            List<PaperItem> group = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
+                    .eq(PaperItem::getPaperId, paperId)
+                    .eq(PaperItem::getSectionNo, targetSecNo)
+                    .orderByAsc(PaperItem::getSortNo));
+            List<Long> ids = new ArrayList<>();
+            for (PaperItem it : group) ids.add(it.getId());
+            if (!ids.contains(itemId)) {
+                throw new BizException("题目数据异常");
+            }
+            ids.remove(itemId);
+            int pos = index == null ? ids.size() : Math.max(0, Math.min(index, ids.size()));
+            ids.add(pos, itemId);
+            return reorderSectionItems(paperId, ids);
+        }
+
+        // 源大题剩余小题重排
+        List<PaperItem> srcItems = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
+                .eq(PaperItem::getPaperId, paperId)
+                .eq(PaperItem::getSectionNo, fromSec)
+                .orderByAsc(PaperItem::getSortNo));
+        int sort = 0;
+        for (PaperItem it : srcItems) {
+            if (it.getId().equals(itemId)) continue;
+            it.setSortNo(++sort);
+            itemMapper.updateById(it);
+        }
+        // 目标大题小题按插入位置重排
+        List<PaperItem> dstItems = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
+                .eq(PaperItem::getPaperId, paperId)
+                .eq(PaperItem::getSectionNo, targetSecNo)
+                .orderByAsc(PaperItem::getSortNo));
+        int pos = index == null ? dstItems.size() : Math.max(0, Math.min(index, dstItems.size()));
+        dstItems.add(pos, moved);
+        for (int i = 0; i < dstItems.size(); i++) {
+            PaperItem it = dstItems.get(i);
+            boolean isMoved = it.getId().equals(itemId);
+            if (isMoved || !Objects.equals(it.getSectionName(), targetName)
+                    || (it.getSortNo() == null || it.getSortNo() != i + 1)) {
+                if (isMoved) {
+                    // 只改所属大题与显示名，题型快照保持原值（不触碰题库题型）
+                    it.setSectionNo(targetSecNo);
+                    it.setSectionName(targetName);
+                } else {
+                    it.setSectionName(targetName);
+                }
+                it.setSortNo(i + 1);
+                itemMapper.updateById(it);
+            }
+        }
+        int sheets = 0;
+        Long cnt = answerSheetMapper.selectCount(new LambdaQueryWrapper<AnswerSheet>()
+                .eq(AnswerSheet::getPaperId, paperId)
+                .eq(AnswerSheet::getDeleted, 0));
+        if (cnt != null && cnt > 0) {
+            sheets = regenerateSheets(paperId);
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("changed", 1);
         out.put("sheetsRegenerated", sheets);
         return out;
     }
@@ -1281,11 +1563,23 @@ public class PaperService {
         pm.put("totalScore", paper.getTotalScore());
         pm.put("questionCount", paper.getQuestionCount());
 
+        List<Map<String, Object>> sections = new ArrayList<>();
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> sectionList = (List<Map<String, Object>>) d.get("sectionList");
+        for (Map<String, Object> sm : sectionList) {
+            Map<String, Object> copy = new LinkedHashMap<>();
+            copy.put("sectionNo", sm.get("sectionNo"));
+            copy.put("sectionName", sm.get("sectionName"));
+            copy.put("qType", sm.get("qType"));
+            sections.add(copy);
+        }
+
         Map<String, Object> backup = new LinkedHashMap<>();
         backup.put("format", "examscan-paper-backup");
         backup.put("version", 1);
         backup.put("exportedAt", LocalDateTime.now().toString());
         backup.put("paper", pm);
+        backup.put("sections", sections);
         backup.put("questions", questions);
         backup.put("items", items);
         backup.put("imageRefs", imageRefs);
@@ -1376,6 +1670,17 @@ public class PaperService {
         p.setTotalScore(BigDecimal.ZERO);
         p.setDeleted(0);
         paperMapper.insert(p);
+
+        // 恢复大题定义（含空大题）；旧备份没有 sections 字段时由 syncSections 从明细补齐
+        for (Map<String, Object> sm : asMapList(backup.get("sections"))) {
+            PaperSection ps = new PaperSection();
+            ps.setPaperId(p.getId());
+            ps.setSectionNo(intVal(sm.get("sectionNo"), 1));
+            ps.setSectionName(str(sm.get("sectionName")));
+            ps.setQType(str(sm.get("qType")));
+            sectionMapper.insert(ps);
+        }
+        syncSections(p.getId());
 
         Map<String, String> refs = asStringMap(backup.get("imageRefs"));
         Path root = Paths.get(storageRoot).toAbsolutePath().normalize();
@@ -1507,5 +1812,6 @@ public class PaperService {
     public void deletePaper(Long paperId) {
         paperMapper.deleteById(paperId);
         itemMapper.delete(new LambdaQueryWrapper<PaperItem>().eq(PaperItem::getPaperId, paperId));
+        sectionMapper.delete(new LambdaQueryWrapper<PaperSection>().eq(PaperSection::getPaperId, paperId));
     }
 }

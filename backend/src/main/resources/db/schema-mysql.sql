@@ -195,6 +195,20 @@ CREATE TABLE paper_item (
 -- ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='自定义题型';
 
 -- ------------------------------------------------------------
+-- 试卷大题定义（旧库升级执行以下建表语句；允许存在没有小题的空大题）
+-- ------------------------------------------------------------
+-- CREATE TABLE IF NOT EXISTS paper_section (
+--     id             BIGINT       NOT NULL AUTO_INCREMENT COMMENT '主键',
+--     paper_id       BIGINT       NOT NULL                COMMENT '所属试卷',
+--     section_no     INT          NOT NULL                COMMENT '大题序号(从1开始)',
+--     section_name   VARCHAR(100) NOT NULL                COMMENT '大题名称',
+--     q_type         VARCHAR(40)  NOT NULL DEFAULT 'OTHER' COMMENT '大题题型',
+--     create_time    DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+--     PRIMARY KEY (id),
+--     KEY idx_ps_paper (paper_id, section_no)
+-- ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='试卷大题定义';
+
+-- ------------------------------------------------------------
 -- 6. 答题卡模板
 -- ------------------------------------------------------------
 DROP TABLE IF EXISTS answer_sheet;

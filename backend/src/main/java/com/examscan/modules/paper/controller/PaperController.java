@@ -161,6 +161,35 @@ public class PaperController {
         return R.ok(paperService.shuffleItems(id));
     }
 
+    /** 在试卷末尾新增大题名称（可为空大题，仅本卷生效，不改题库） */
+    @PostMapping("/{id}/section")
+    public R<Map<String, Object>> addSection(@PathVariable Long id,
+                                             @RequestBody Map<String, Object> body) {
+        String name = body == null ? null : String.valueOf(body.get("sectionName") == null ? "" : body.get("sectionName"));
+        String qType = body == null ? null : String.valueOf(body.get("qType") == null ? "" : body.get("qType"));
+        return R.ok(paperService.addSection(id, name, qType));
+    }
+
+    /** 删除空的大题名称（该大题下还有小题时拒绝；仅本卷生效，不改题库） */
+    @DeleteMapping("/{id}/section/{sectionNo}")
+    public R<Map<String, Object>> deleteSection(@PathVariable Long id, @PathVariable Integer sectionNo) {
+        return R.ok(paperService.deleteSection(id, sectionNo));
+    }
+
+    /** 把某道小题拖入目标大题（跨大题移动或大题内换位；仅本卷生效，不改题库题型） */
+    @PostMapping("/{id}/move-item")
+    public R<Map<String, Object>> moveItemToSection(@PathVariable Long id,
+                                                    @RequestBody Map<String, Object> body) {
+        Object rawId = body == null ? null : body.get("itemId");
+        Long itemId = rawId == null ? null : Long.valueOf(String.valueOf(rawId));
+        Object rawSec = body == null ? null : body.get("sectionNo");
+        Integer sectionNo = rawSec == null ? null : Integer.valueOf(String.valueOf(rawSec));
+        Object rawIdx = body == null ? null : body.get("index");
+        Integer index = rawIdx == null || String.valueOf(rawIdx).isBlank()
+                ? null : Integer.valueOf(String.valueOf(rawIdx));
+        return R.ok(paperService.moveItemToSection(id, itemId, sectionNo, index));
+    }
+
     /** 修改试卷中某个大题的题型/名称（仅本卷生效，不改题库题目） */
     @PostMapping("/{id}/section-type")
     public R<Map<String, Object>> updateSectionType(@PathVariable Long id,

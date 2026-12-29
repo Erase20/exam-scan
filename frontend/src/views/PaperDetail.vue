@@ -25,6 +25,7 @@
       <el-button type="info" plain @click="sortByCourseNo" :loading="sortingByCourse">按课号排序</el-button>
       <el-button type="success" @click="genSheet" :loading="genLoading">生成答题卡</el-button>
       <el-button type="primary" plain @click="openAddPicker">＋ 从题库添加题目</el-button>
+      <el-button type="primary" plain @click="openAddSection">＋ 增加大题名称</el-button>
     </div>
 
     <!-- ==================== 试卷格式预览（可显隐答案、可直接打印） ==================== -->
@@ -117,26 +118,40 @@
       <el-button size="small" text @click="qSel = {}">清空选择</el-button>
       <span style="font-size:12px;color:#909399">勾选题目可组成新试卷，或从本卷删除（题库不受影响）</span>
     </div>
-    <div v-for="(items, secNo, secIdx) in sections" :key="secNo" class="page-card">
-      <h3 style="margin-top:0">{{ items[0].item.sectionName }}
-        <span style="color:#909399; font-size:13px">（共 {{ items.length }} 题）</span>
+    <div v-for="(sec, secIdx) in sectionDefs" :key="sec.sectionNo" class="page-card"
+         :class="{ 'sec-drop-active': dragOverSec === String(sec.sectionNo) && dragOverIdx === null }"
+         @dragover.prevent="onSectionDragOver($event, sec.sectionNo)"
+         @dragleave="onSectionDragLeave"
+         @drop.prevent="onSectionDrop($event, sec.sectionNo)">
+      <h3 style="margin-top:0">{{ sec.sectionName }}
+        <span style="color:#909399; font-size:13px">（共 {{ (sections[sec.sectionNo] || []).length }} 题）</span>
         <el-button size="small" text type="primary" style="margin-left:12px"
-                   :disabled="secIdx === 0" @click="moveSection(secNo, 'up')">↑ 上移大题</el-button>
+                   :disabled="secIdx === 0" @click="moveSection(sec.sectionNo, 'up')">↑ 上移大题</el-button>
         <el-button size="small" text type="primary"
-                   :disabled="secIdx === Object.keys(sections).length - 1"
-                   @click="moveSection(secNo, 'down')">↓ 下移大题</el-button>
-        <el-button size="small" text type="warning" @click="openSectionType(secNo)">修改题型</el-button>
+                   :disabled="secIdx === sectionDefs.length - 1"
+                   @click="moveSection(sec.sectionNo, 'down')">↓ 下移大题</el-button>
+        <el-button size="small" text type="warning" @click="openSectionType(sec.sectionNo)">修改题型</el-button>
+        <el-popconfirm v-if="!(sections[sec.sectionNo] || []).length"
+                       :title="`删除空的大题名称「${sec.sectionName}」？`"
+                       @confirm="deleteSection(sec.sectionNo)">
+          <template #reference>
+            <el-button size="small" text type="danger">删除大题名称</el-button>
+          </template>
+        </el-popconfirm>
       </h3>
-      <div v-for="(row, idx) in items" :key="row.item.id" class="q-row"
-           :class="{ 'drag-over': dragOverSec === secNo && dragOverIdx === idx }"
+      <div v-if="!(sections[sec.sectionNo] || []).length" class="empty-section-drop">
+        暂无小题，可将其他大题的小题拖到此处
+      </div>
+      <div v-for="(row, idx) in (sections[sec.sectionNo] || [])" :key="row.item.id" class="q-row"
+           :class="{ 'drag-over': dragOverSec === String(sec.sectionNo) && dragOverIdx === idx }"
            draggable="true"
-           @dragstart="onDragStart($event, row, secNo, idx)"
-           @dragover.prevent="onDragOver($event, secNo, idx)"
+           @dragstart="onDragStart($event, row, sec.sectionNo, idx)"
+           @dragover.prevent="onDragOver($event, sec.sectionNo, idx)"
            @dragleave="onDragLeave"
-           @drop.prevent="onDrop($event, secNo, idx)"
+           @drop.prevent="onDrop($event, sec.sectionNo, idx)"
            @dragend="onDragEnd">
         <div class="q-head">
-          <span class="drag-handle" title="拖动调整同一大题内顺序">⋮⋮</span>
+          <span class="drag-handle" title="拖动调整顺序，可拖入其他大题">⋮⋮</span>
           <el-checkbox v-model="qSel[row.item.id]" style="margin-right:2px" />
           <b>{{ idx + 1 }}.</b>
           <el-tag size="small" style="margin:0 8px">{{ typeLabel(row.item.qType) }}</el-tag>
@@ -151,7 +166,7 @@
                      :disabled="idx === 0"
                      @click="moveItem(row.item, 'up')">↑</el-button>
           <el-button size="small" text title="下移"
-                     :disabled="idx === items.length - 1"
+                     :disabled="idx === (sections[sec.sectionNo] || []).length - 1"
                      @click="moveItem(row.item, 'down')">↓</el-button>
           <el-popconfirm title="从试卷中移除该题？" @confirm="removeItem(row.item.id)">
             <template #reference><el-button size="small" type="danger" text style="margin-left:12px">移除</el-button></template>
@@ -200,6 +215,26 @@
         <el-button type="primary" :loading="secTypeSaving" @click="saveSectionType">保存</el-button>
       </template>
     </el-dialog>
+
+    <el-dialog v-model="addSecVisible" title="增加大题名称" width="440px">
+      <el-form label-width="86px">
+        <el-form-item label="大题名称">
+          <el-input v-model="addSecForm.sectionName" placeholder="如：附加题 / 综合探究题" maxlength="100" />
+        </el-form-item>
+        <el-form-item label="大题题型">
+          <el-select v-model="addSecForm.qType" style="width:100%">
+            <el-option v-for="o in Q_TYPE_OPTIONS" :key="o.code" :label="o.label" :value="o.code" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <div style="color:#909399;font-size:12px;line-height:1.7">
+        新增的大题附加在本卷末尾，可把其他大题的小题拖入其中；大题下没有小题时可删除大题名称。仅作用于本卷，不改题库题型。
+      </div>
+      <template #footer>
+        <el-button @click="addSecVisible = false">取消</el-button>
+        <el-button type="primary" :loading="addSecSaving" @click="saveAddSection">新增大题</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -228,6 +263,9 @@ const editVisible = ref(false); const editQuestion = ref(null)
 const pickerVisible = ref(false); const pickerTarget = ref(null)  // null=添加题目，row=替换该题
 const secTypeVisible = ref(false); const secTypeSaving = ref(false)
 const secTypeForm = reactive({ sectionNo: null, qType: '', sectionName: '' })
+const addSecVisible = ref(false); const addSecSaving = ref(false)
+const addSecForm = reactive({ sectionName: '', qType: 'OTHER' })
+const sectionList = ref([])
 // ---------- 试卷预览 ----------
 const preview = ref(false)
 const showAnswer = ref(false)
@@ -257,7 +295,7 @@ const countBlanks = s => ((s || '').match(BLANK_RE) || []).length
 const splitAnswers = a => (a || '').split(/[\s；;，,]+/).map(s => s.trim()).filter(Boolean)
 const canFill = t => t === 'FILL' || t === 'CHOICE' || t === 'JUDGE'
 
-const previewSections = computed(() => Object.entries(sections.value).map(([secNo, rows]) => {
+const previewSections = computed(() => Object.entries(sections.value).filter(([, rows]) => rows.length).map(([secNo, rows]) => {
   const questions = rows.map(row => {
     const q = row.question || {}
     // 选择题答案按选项重排映射转换，与卷面选项顺序一致
@@ -297,7 +335,8 @@ const previewSections = computed(() => Object.entries(sections.value).map(([secN
     }
   })
   const total = rows.reduce((s, r) => s + Number(r.item.score || 0), 0)
-  return { name: rows[0].item.sectionName, questions, total: fmtNum(total) }
+  const def = sectionDefs.value.find(s => String(s.sectionNo) === String(secNo))
+  return { name: def?.sectionName || rows[0].item.sectionName, questions, total: fmtNum(total) }
 }))
 
 // ---------------- 单题预览 ----------------
@@ -487,6 +526,19 @@ const sections = computed(() => {
   }
   return m
 })
+// 大题定义（含空大题），按 sectionNo 升序；来自后端 paper_section，非空则兼容历史卷回退
+const sectionDefs = computed(() => {
+  if (sectionList.value.length) {
+    return [...sectionList.value].sort((a, b) => a.sectionNo - b.sectionNo)
+  }
+  return Object.keys(sections.value)
+    .map(Number).sort((a, b) => a - b)
+    .map(no => ({
+      sectionNo: no,
+      sectionName: sections.value[no]?.[0]?.item?.sectionName || '',
+      qType: sections.value[no]?.[0]?.item?.qType || 'OTHER',
+    }))
+})
 const typeLabel = t => Q_TYPE_LABELS[t] || t
 const imgList = p => (p || '').split(',').map(s => s.trim()).filter(Boolean)
 const opts = row => {
@@ -542,6 +594,7 @@ async function load() {
   const d = await http.get(`/paper/${route.params.id}`)
   paper.value = d.paper
   items.value = d.items
+  sectionList.value = d.sectionList || []
   // 从考生管理错题号跳转：直接进入单题预览并定位到该题
   if (route.query.preview === 'single') {
     let idx = -1
@@ -728,12 +781,43 @@ async function shuffleItems() {
 }
 
 function openSectionType(secNo) {
-  const group = sections.value[secNo]
-  if (!group || !group.length) return
+  const def = sectionDefs.value.find(s => String(s.sectionNo) === String(secNo))
+  if (!def) return
   secTypeForm.sectionNo = Number(secNo)
-  secTypeForm.qType = group[0].item.qType || 'OTHER'
-  secTypeForm.sectionName = group[0].item.sectionName || ''
+  secTypeForm.qType = def.qType || 'OTHER'
+  secTypeForm.sectionName = def.sectionName || ''
   secTypeVisible.value = true
+}
+
+function openAddSection() {
+  addSecForm.sectionName = ''
+  addSecForm.qType = 'OTHER'
+  addSecVisible.value = true
+}
+
+async function saveAddSection() {
+  const name = (addSecForm.sectionName || '').trim()
+  if (!name) {
+    ElMessage.warning('请输入大题名称')
+    return
+  }
+  addSecSaving.value = true
+  try {
+    await http.post(`/paper/${paper.value.id}/section`, {
+      sectionName: name, qType: addSecForm.qType || 'OTHER',
+    })
+    addSecVisible.value = false
+    ElMessage.success(`已新增大题「${name}」，可把其他大题的小题拖入其中`)
+    await load()
+  } catch (e) { /* 错误提示由拦截器统一弹出 */ } finally { addSecSaving.value = false }
+}
+
+async function deleteSection(secNo) {
+  try {
+    await http.delete(`/paper/${paper.value.id}/section/${secNo}`)
+    ElMessage.success('大题名称已删除')
+    await load()
+  } catch (e) { /* 错误提示由拦截器统一弹出 */ }
 }
 
 async function saveSectionType() {
@@ -822,40 +906,60 @@ function onDragStart(e, row, secNo, idx) {
 }
 function onDragOver(e, secNo, idx) {
   updateAutoScroll(e)
-  if (!dragItem.value || String(dragSec.value) !== String(secNo)) return
+  if (!dragItem.value) return
   e.dataTransfer.dropEffect = 'move'
   dragOverSec.value = String(secNo)
   dragOverIdx.value = idx
 }
-function onDragLeave() { dragOverSec.value = null; dragOverIdx.value = null }
+function onSectionDragOver(e, secNo) {
+  updateAutoScroll(e)
+  if (!dragItem.value || e.target?.closest?.('.q-row')) return
+  e.dataTransfer.dropEffect = 'move'
+  dragOverSec.value = String(secNo)
+  dragOverIdx.value = null
+}
+function onDragLeave(e) {
+  if (e?.currentTarget?.contains?.(e.relatedTarget)) return
+  dragOverSec.value = null; dragOverIdx.value = null
+}
+function onSectionDragLeave(e) {
+  if (e?.currentTarget?.contains?.(e.relatedTarget)) return
+  dragOverSec.value = null; dragOverIdx.value = null
+}
 function onDragEnd() {
   dragItem.value = null; dragSec.value = null; dragIdx.value = null
   dragOverSec.value = null; dragOverIdx.value = null
   stopAutoScroll()
 }
-async function onDrop(e, secNo, idx) {
-  if (!dragItem.value) return
-  const sameSection = String(dragSec.value) === String(secNo)
-  const from = dragIdx.value
-  const to = idx
-  onDragEnd()
-  if (!sameSection) {
-    ElMessage.warning('只能在同一大题内拖动换位')
-    return
-  }
-  if (from === to) return
-  const group = [...(sections.value[secNo] || [])]
-  if (from < 0 || from >= group.length || to < 0 || to >= group.length) return
-  const [moved] = group.splice(from, 1)
-  group.splice(to, 0, moved)
+async function moveItemToSection(itemId, secNo, index) {
   reordering.value = true
   try {
-    await http.post(`/paper/${paper.value.id}/reorder-items`, {
-      itemIds: group.map(r => r.item.id),
+    const r = await http.post(`/paper/${paper.value.id}/move-item`, {
+      itemId, sectionNo: Number(secNo), index,
     })
-    ElMessage.success('已调整题目顺序')
+    const name = sectionDefs.value.find(s => String(s.sectionNo) === String(secNo))?.sectionName || ''
+    ElMessage.success(`已移入「${name}」${r?.sheetsRegenerated ? `，${r.sheetsRegenerated} 张答题卡已同步重排` : ''}`)
     await load()
   } catch (e) { /* 拦截器提示 */ } finally { reordering.value = false }
+}
+async function onDrop(e, secNo, idx) {
+  if (!dragItem.value) return
+  e.stopPropagation()
+  const itemId = dragItem.value.item.id
+  const fromSec = dragSec.value
+  const from = dragIdx.value
+  onDragEnd()
+  if (String(fromSec) === String(secNo) && from === idx) return
+  await moveItemToSection(itemId, secNo, idx)
+}
+async function onSectionDrop(e, secNo) {
+  if (!dragItem.value) return
+  const itemId = dragItem.value.item.id
+  const fromSec = dragSec.value
+  const from = dragIdx.value
+  onDragEnd()
+  if (String(fromSec) === String(secNo) && from === null) return
+  await moveItemToSection(itemId, secNo, null)
 }
 
 async function exportNumbering() {
@@ -907,6 +1011,11 @@ onMounted(load)
 .q-row { padding: 10px 0; border-bottom: 1px dashed #eee; cursor: grab; }
 .q-row:active { cursor: grabbing; }
 .q-row.drag-over { background: #ecf5ff; outline: 2px dashed #409eff; outline-offset: -2px; }
+.sec-drop-active { outline: 2px dashed #409eff; outline-offset: -2px; background: #f5faff; }
+.empty-section-drop {
+  padding: 18px; text-align: center; color: #909399; font-size: 13px;
+  border: 1px dashed #dcdfe6; border-radius: 6px; background: #fafbfc;
+}
 .drag-handle { color: #c0c4cc; font-size: 16px; margin-right: 6px; user-select: none; }
 .drag-handle:hover { color: #409eff; }
 .q-stem { margin: 6px 0 4px; line-height: 1.7; }

@@ -191,3 +191,15 @@ CREATE TABLE IF NOT EXISTS question_type (
     display_order  INT DEFAULT 9,
     create_time    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
+
+-- ------------------------------------------------------------
+-- 试卷大题定义（按试卷保存大题名称与题型；允许存在没有小题的空大题）
+-- ------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS paper_section (
+    id             BIGINT AUTO_INCREMENT PRIMARY KEY,
+    paper_id       BIGINT NOT NULL,
+    section_no     INT NOT NULL,
+    section_name   VARCHAR(100) NOT NULL,
+    q_type         VARCHAR(40) NOT NULL DEFAULT 'OTHER',
+    create_time    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
