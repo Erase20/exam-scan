@@ -258,7 +258,11 @@ const crops = computed(() => {
 // URL 带 paperId 时默认选中该卷；点「更换试卷」后可自由切换
 const urlPaperId = route.query.paperId ? Number(route.query.paperId) : null
 const switching = ref(false)
-const curPaperId = computed(() => (switching.value ? selPaperId.value : (urlPaperId || selPaperId.value)))
+const curPaperId = computed(() => {
+  if (switching.value) return selPaperId.value
+  if (urlPaperId != null && papers.value.some(p => Number(p.id) === urlPaperId)) return urlPaperId
+  return selPaperId.value
+})
 const curPaper = computed(() => papers.value.find(p => Number(p.id) === Number(curPaperId.value)))
 const isMultiPage = computed(() => sheetPageCount.value > 1)
 const pendingTask = computed(() => tasks.value.some(t => t.status === 'PENDING' || t.status === 'PROCESSING'))
@@ -532,8 +536,16 @@ async function loadRecords() {
 
 onMounted(async () => {
   checkConn().then(ok => { connOk.value = ok })
-  papers.value = await http.get('/paper/list').catch(() => [])
-  if (!urlPaperId && papers.value.length) selPaperId.value = papers.value[0].id
+  // 与「答题卡」页及桌面阅卷页一致：下拉只列已生成答题卡的试卷
+  const [all, sheets] = await Promise.all([
+    http.get('/paper/list').catch(() => []),
+    http.get('/answer-sheet/list?size=1000').catch(() => ({ records: [] })),
+  ])
+  const sheetPaperIds = new Set((sheets?.records || []).map(s => String(s.paperId)))
+  papers.value = (all || []).filter(p => sheetPaperIds.has(String(p.id)))
+  if (papers.value.length && !papers.value.some(p => Number(p.id) === Number(curPaperId.value))) {
+    selPaperId.value = papers.value[0].id
+  }
   await loadRecords()
   // 刷新/重进页面也要看到仍在队列里的答题卡
   await refreshTasks().catch(() => [])
