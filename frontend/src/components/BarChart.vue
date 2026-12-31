@@ -39,10 +39,12 @@ const props = defineProps({
   color: { type: String, default: '#409EFF' },
   unit: { type: String, default: '人' },
   height: { type: Number, default: 260 },
+  width: { type: Number, default: 720 }, // viewBox 宽度：与容器像素宽度一致时文字不会被整体缩放
   max: { type: Number, default: 0 }, // >0 时固定纵轴上限（如满分），0 时按数据自适应
 })
 
-const W = 720, H = 260, PAD_L = 46, PAD_R = 16, PAD_T = 22, PAD_B = 42
+const W = computed(() => Math.max(240, Number(props.width) || 720))
+const H = 260, PAD_L = 46, PAD_R = 16, PAD_T = 22, PAD_B = 42
 const gradId = 'bar-grad-' + useId().replace(/[^a-zA-Z0-9_-]/g, '')
 
 const maxVal = computed(() => Math.max(0, ...props.values.map(v => Number(v) || 0)))
@@ -59,7 +61,7 @@ const ticks = computed(() => Array.from({ length: 5 }, (_, i) => ({
 const bars = computed(() => {
   const n = props.labels.length
   if (!n) return []
-  const plotW = W - PAD_L - PAD_R
+  const plotW = W.value - PAD_L - PAD_R
   const plotH = H - PAD_T - PAD_B
   const slot = plotW / n
   return props.labels.map((label, i) => {

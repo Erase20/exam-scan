@@ -38,7 +38,7 @@
         <div class="st-chart-scroll">
           <div class="st-chart-inner" :style="{ width: chartW + 'px', height: chartH + 'px' }">
             <BarChart :labels="chartLabels" :values="chartValues" :max="fullScore"
-                      unit="分" :height="chartH" color="#409EFF" />
+                      unit="分" :width="chartW" :height="chartH" color="#409EFF" />
           </div>
         </div>
         <div class="st-tip">左右滑动查看全部学生；柱顶为实际得分，纵轴满分 {{ fmt(fullScore) }} 分。</div>
@@ -92,10 +92,13 @@ const rows = computed(() => {
   return list
 })
 
-// viewBox 固定 720×260；人数多时横向放大，文字不会随压缩变得看不清
-const chartW = computed(() => Math.max(720, rows.value.length * 56))
-const chartH = computed(() => Math.round(chartW.value * 260 / 720))
-const chartLabels = computed(() => rows.value.map(r => String(r.studentName || '未识别').slice(0, 6)))
+// 每个学生固定宽度横向滚动，viewBox 宽度与像素宽度一致，横轴姓名字号保持 11px 不随人数放大
+const chartW = computed(() => Math.max(340, rows.value.length * 50))
+const chartH = 260
+const chartLabels = computed(() => rows.value.map(r => {
+  const name = String(r.studentName || '未识别')
+  return name.length > 4 ? name.slice(0, 3) + '…' : name
+}))
 const chartValues = computed(() => rows.value.map(r => num(r.totalScore)))
 
 function onPaperChange() {
@@ -121,10 +124,20 @@ async function load() {
 }
 
 onMounted(async () => {
-  papers.value = await http.get('/paper/list').catch(() => [])
+  // 考试场次只列已生成答题卡的试卷，与手机阅卷/桌面阅卷口径一致
+  const [all, sheets] = await Promise.all([
+    http.get('/paper/list').catch(() => []),
+    http.get('/answer-sheet/list?size=1000').catch(() => ({ records: [] })),
+  ])
+  const sheetPaperIds = new Set((sheets?.records || []).map(s => String(s.paperId)))
+  papers.value = (all || []).filter(p => sheetPaperIds.has(String(p.id)))
+  if (paperId.value && !papers.value.some(p => Number(p.id) === Number(paperId.value))) {
+    paperId.value = null
+  }
   if (!paperId.value) {
     const recent = await http.get('/grading/list').catch(() => [])
-    paperId.value = recent.find(r => r.paperId)?.paperId || papers.value[0]?.id || null
+    const recentPid = recent.find(r => r.paperId && papers.value.some(p => Number(p.id) === Number(r.paperId)))?.paperId
+    paperId.value = recentPid || papers.value[0]?.id || null
   }
   load()
 })
