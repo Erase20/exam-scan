@@ -432,6 +432,12 @@ public class AnswerSheetService {
             throw new BizException("布局序列化失败");
         }
         sheetMapper.updateById(sheet);
+        try {
+            // 同步已有阅卷记录的参考答案（尤其填空/解答等主观题）
+            gradingService.regradeCustomAnswers(paper.getId(), allAnswersOfLayout(layout));
+        } catch (Exception e) {
+            log.warn("自定义答题卡更新后同步阅卷参考答案失败: {}", e.getMessage());
+        }
         log.info("自定义答题卡更新完成: id={}, 页数={}", sheetId, sheet.getPageCount());
         return sheet;
     }
@@ -645,6 +651,19 @@ public class AnswerSheetService {
                 continue;
             }
             out.put(cellAnswerKey(c), String.valueOf(ans));
+        }
+        return out;
+    }
+
+    /** 当前布局中已设置的全部答案（paperItemId -> 答案），用于同步已有阅卷记录的参考答案 */
+    private static Map<Long, String> allAnswersOfLayout(Map<String, Object> layout) {
+        Map<Long, String> out = new LinkedHashMap<>();
+        for (Map<String, Object> c : collectCells(layout)) {
+            Long pid = asLong(c.get("paperItemId"));
+            Object ans = c.get("answer");
+            if (pid != null && ans != null && !String.valueOf(ans).isBlank()) {
+                out.put(pid, String.valueOf(ans));
+            }
         }
         return out;
     }
@@ -1189,7 +1208,8 @@ public class AnswerSheetService {
             }
             sheetMapper.updateById(sheet);
             try {
-                gradingService.regradeCustomAnswers(sheet.getPaperId(), saved);
+                // 全量同步已有阅卷记录的参考答案（含主观题），并重判客观题
+                gradingService.regradeCustomAnswers(sheet.getPaperId(), allAnswersOfLayout(layout));
             } catch (Exception e) {
                 log.warn("自定义答题卡答案变更后重判失败: {}", e.getMessage());
             }

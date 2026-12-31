@@ -192,7 +192,7 @@
         <el-table-column label="题型" width="100">
           <template #default="{ row }">{{ typeLabel(row.qType) }}</template>
         </el-table-column>
-        <el-table-column prop="standardAnswer" label="标准答案" width="110" />
+        <el-table-column prop="standardAnswer" label="标准答案" min-width="140" show-overflow-tooltip />
         <el-table-column label="学生作答" width="160">
           <template #default="{ row }">
             <span class="stu-ans" :title="row.studentAnswer || ''">{{ row.studentAnswer || '—' }}</span>

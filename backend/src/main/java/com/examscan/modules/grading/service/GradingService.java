@@ -913,6 +913,14 @@ public class GradingService {
         try {
             details = json.readValue(
                     gs.getDetailJson() == null ? "[]" : gs.getDetailJson(), List.class);
+            // 兜底：自定义答题卡旧阅卷记录缺参考答案时，按当前答题卡布局回填并保存
+            if (fillCustomStandardAnswers(gs, details)) {
+                try {
+                    gs.setDetailJson(json.writeValueAsString(details));
+                    gradeSheetMapper.updateById(gs);
+                } catch (Exception ignored) {
+                }
+            }
             // 切图随详情一起返回 data URL：回车跳题时提示条无需再发图片请求，避免偶发空白
             // 原图弹窗不需要切图，跳过以大幅减小响应体积、加快出图
             if (withCellData) {
@@ -1845,24 +1853,34 @@ public class GradingService {
             for (Map<String, Object> d : details) {
                 Long pid = toLong(d.get("paperItemId"));
                 String verdict = String.valueOf(d.get("verdict"));
-                if (pid != null && answersByItem.containsKey(pid) && !"MANUAL".equals(verdict)) {
-                    String qType = String.valueOf(d.get("qType"));
-                    String std = normalizeAnswer(answersByItem.get(pid));
-                    if ("JUDGE".equals(qType)) {
-                        if (std.contains("√") || std.contains("对") || std.contains("正确")) {
-                            std = "A";
-                        } else if (std.contains("×") || std.contains("错")) {
-                            std = "B";
+                if (pid != null && answersByItem.containsKey(pid)) {
+                    String rawAns = answersByItem.get(pid) == null ? "" : String.valueOf(answersByItem.get(pid)).trim();
+                    if ("MANUAL".equals(verdict)) {
+                        // 主观题只同步参考答案文本，不改判定与得分
+                        String oldStd = d.get("standardAnswer") == null ? "" : String.valueOf(d.get("standardAnswer"));
+                        if (!rawAns.equals(oldStd)) {
+                            d.put("standardAnswer", rawAns);
+                            any = true;
                         }
+                    } else {
+                        String qType = String.valueOf(d.get("qType"));
+                        String std = normalizeAnswer(rawAns);
+                        if ("JUDGE".equals(qType)) {
+                            if (std.contains("√") || std.contains("对") || std.contains("正确")) {
+                                std = "A";
+                            } else if (std.contains("×") || std.contains("错")) {
+                                std = "B";
+                            }
+                        }
+                        String sa = d.get("studentAnswer") == null ? "" : String.valueOf(d.get("studentAnswer")).trim();
+                        boolean blank = sa.isEmpty();
+                        boolean ok = !blank && (std.equals(sa) || std.contains(sa));
+                        BigDecimal full = toBigDecimal(d.get("score"));
+                        d.put("standardAnswer", std);
+                        d.put("verdict", blank ? "BLANK" : (ok ? "CORRECT" : "WRONG"));
+                        d.put("gotScore", blank ? BigDecimal.ZERO : (ok ? full : BigDecimal.ZERO));
+                        any = true;
                     }
-                    String sa = d.get("studentAnswer") == null ? "" : String.valueOf(d.get("studentAnswer")).trim();
-                    boolean blank = sa.isEmpty();
-                    boolean ok = !blank && (std.equals(sa) || std.contains(sa));
-                    BigDecimal full = toBigDecimal(d.get("score"));
-                    d.put("standardAnswer", std);
-                    d.put("verdict", blank ? "BLANK" : (ok ? "CORRECT" : "WRONG"));
-                    d.put("gotScore", blank ? BigDecimal.ZERO : (ok ? full : BigDecimal.ZERO));
-                    any = true;
                 }
                 BigDecimal got = toBigDecimal(d.get("gotScore"));
                 if ("MANUAL".equals(String.valueOf(d.get("verdict")))) {
@@ -1886,6 +1904,61 @@ public class GradingService {
             }
         }
         return updated;
+    }
+
+    /**
+     * 自定义答题卡旧阅卷记录缺少参考答案时，从当前答题卡布局按题目明细 id 回填，
+     * 仅补空值、不覆盖已有答案（答案变更由 regradeCustomAnswers 处理）。
+     */
+    private boolean fillCustomStandardAnswers(GradeSheet gs, List<Map<String, Object>> details) {
+        if (gs == null || details == null || details.isEmpty()) {
+            return false;
+        }
+        AnswerSheet sheet = gs.getSheetId() == null ? null : sheetMapper.selectAnyById(gs.getSheetId());
+        if (sheet == null && gs.getPaperId() != null) {
+            sheet = sheetMapper.selectLatestAnyByPaper(gs.getPaperId());
+        }
+        if (sheet == null || sheet.getLayoutJson() == null) {
+            return false;
+        }
+        Map<?, ?> layout;
+        try {
+            layout = json.readValue(sheet.getLayoutJson(), Map.class);
+        } catch (Exception e) {
+            return false;
+        }
+        if (!Boolean.TRUE.equals(layout.get("custom"))) {
+            return false;
+        }
+        Object rawCells = layout.get("cells");
+        if (!(rawCells instanceof List<?> list)) {
+            return false;
+        }
+        Map<Long, String> ansByItem = new HashMap<>();
+        for (Object o : list) {
+            if (!(o instanceof Map<?, ?> c)) continue;
+            Long pid = toLong(c.get("paperItemId"));
+            Object ans = c.get("answer");
+            if (pid != null && ans != null && !String.valueOf(ans).isBlank()) {
+                ansByItem.put(pid, String.valueOf(ans));
+            }
+        }
+        if (ansByItem.isEmpty()) {
+            return false;
+        }
+        boolean changed = false;
+        for (Map<String, Object> d : details) {
+            Long pid = toLong(d.get("paperItemId"));
+            if (pid == null) continue;
+            String cur = d.get("standardAnswer") == null ? "" : String.valueOf(d.get("standardAnswer"));
+            if (!cur.isBlank()) continue;
+            String a = ansByItem.get(pid);
+            if (a != null) {
+                d.put("standardAnswer", a);
+                changed = true;
+            }
+        }
+        return changed;
     }
 
     /**
