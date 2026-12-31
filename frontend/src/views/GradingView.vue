@@ -269,6 +269,7 @@
           <el-option label="按考号↓" value="noDesc" />
           <el-option label="按姓名↑" value="nameAsc" />
           <el-option label="按总分↓" value="scoreDesc" />
+          <el-option label="按总分↑" value="scoreAsc" />
           <el-option label="按时间↓" value="timeDesc" />
           <el-option label="按ID↓" value="idDesc" />
         </el-select>
@@ -681,8 +682,10 @@ function sortRecordsByMode(rows, mode) {
   if (mode === 'nameAsc') {
     return rows.slice().sort((a, b) => String(a.studentName || 'zzzz').localeCompare(String(b.studentName || 'zzzz'), 'zh'))
   }
-  if (mode === 'scoreDesc') {
-    return rows.slice().sort((a, b) => Number(b.totalScore || 0) - Number(a.totalScore || 0) || compareNo(a, b, false))
+  if (mode === 'scoreDesc' || mode === 'scoreAsc') {
+    const dir = mode === 'scoreDesc' ? -1 : 1
+    return rows.slice().sort((a, b) =>
+      (Number(a.totalScore || 0) - Number(b.totalScore || 0)) * dir || compareNo(a, b, false))
   }
   if (mode === 'timeDesc') {
     return rows.slice().sort((a, b) => String(b.createTime || '').localeCompare(String(a.createTime || '')))
