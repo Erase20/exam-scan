@@ -1000,6 +1000,8 @@ def ocr_recognize(file: UploadFile = File(...)):
     """纯文字识别（不分区），用于答题卡考号/姓名区域等小图"""
     raw = file.file.read()
     img = _decode_image(raw)
+    if not _has_ink(img):
+        return {"text": "", "lines": []}
     lines = engine.recognize(img)
     return {
         "text": "".join(l["text"] for l in lines),
@@ -1013,7 +1015,35 @@ def ocr_recognize_best(file: UploadFile = File(...)):
     """高精度识别单题作答区（放大+增强重识别），用于人工打分时参考学生手写答案"""
     raw = file.file.read()
     img = _decode_image(raw)
+    if not _has_ink(img):
+        return {"text": "", "lines": []}
     lines = _recognize_best(img, force=True)
+    return {
+        "text": "\n".join(l["text"] for l in lines),
+        "lines": lines,
+    }
+
+
+@app.post("/ocr/recognize_enhanced")
+@_limit_infer
+def ocr_recognize_enhanced(file: UploadFile = File(...)):
+    """仅做放大增强后的一遍识别：首遍已识别但无有效结果时的兜底，避免重复跑首遍推理"""
+    raw = file.file.read()
+    img = _decode_image(raw)
+    if not _has_ink(img):
+        return {"text": "", "lines": []}
+    enh, scale = _enhance(img)
+    if enh is None or enh.size == 0:
+        return {"text": "", "lines": []}
+    lines = engine.recognize(enh)
+    if lines and scale != 1.0:
+        for ln in lines:
+            ln["minX"] = int(ln["minX"] / scale)
+            ln["maxX"] = int(ln["maxX"] / scale)
+            ln["minY"] = int(ln["minY"] / scale)
+            ln["maxY"] = int(ln["maxY"] / scale)
+            ln["cy"] = int(ln["cy"] / scale)
+            ln["cx"] = int(ln["cx"] / scale)
     return {
         "text": "\n".join(l["text"] for l in lines),
         "lines": lines,

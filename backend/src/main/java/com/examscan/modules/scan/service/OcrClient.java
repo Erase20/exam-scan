@@ -224,6 +224,29 @@ public class OcrClient {
         }
     }
 
+    /** 放大增强后仅识别一遍（用于首遍无有效结果时的兜底，避免重复跑首遍推理） */
+    public String recognizeTextEnhanced(byte[] imageBytes) {
+        if ("mock".equalsIgnoreCase(engine)) {
+            return "示例作答";
+        }
+        String url = baseUrl + "/ocr/recognize_enhanced";
+        MultiValueMap<String, Object> form = new LinkedMultiValueMap<>();
+        form.add("file", new ByteArrayResource(imageBytes) {
+            @Override
+            public String getFilename() {
+                return "region.png";
+            }
+        });
+        try {
+            Map<String, Object> resp = postForm(url, form);
+            Object text = resp.get("text");
+            return text == null ? "" : text.toString();
+        } catch (Exception e) {
+            log.warn("增强 OCR 失败: {}", e.getMessage());
+            return "";
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private Map<String, Object> postForm(String url, MultiValueMap<String, Object> form) {
         HttpHeaders headers = new HttpHeaders();

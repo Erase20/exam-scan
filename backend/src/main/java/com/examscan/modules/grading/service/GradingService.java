@@ -1399,14 +1399,18 @@ public class GradingService {
             return out;
         }
         try {
+            boolean allowWholeFallback = true;
             if (info.get("idHandBox") instanceof Map<?, ?> hb) {
                 byte[] b = cropBytes(norm, hb, 24);
                 if (b != null) {
-                    out[0] = ocrIdRegion(b);
+                    IdOcr r = ocrIdRegion(b);
+                    out[0] = r.digits;
+                    // 考号区仅印刷标签/空白时不再做整区兜底；识别到真实笔迹但未读出数字时才兜底
+                    allowWholeFallback = r.hasContent;
                 }
             }
             // 考号分块识别不出时，整块信息区 OCR 只补考号
-            if (blank(out[0])) {
+            if (blank(out[0]) && allowWholeFallback) {
                 Map<String, String> w = ocrInfoWhole(cropBytes(norm, unionInfoBox(info), 24));
                 if (w.get("no") != null) {
                     out[0] = w.get("no");
@@ -1474,21 +1478,56 @@ public class GradingService {
         }
     }
 
-    /** 考号手写 OCR：1~8 位数字都采纳（短学号也能识别）；普通识别失败才用增强识别兜底 */
-    private String ocrIdRegion(byte[] img) {
+    /** 考号区识别结果：digits=识别出的考号；hasContent=区域内是否有真实笔迹内容（非印刷占位文字） */
+    private static final class IdOcr {
+        final String digits;
+        final boolean hasContent;
+
+        IdOcr(String digits, boolean hasContent) {
+            this.digits = digits;
+            this.hasContent = hasContent;
+        }
+    }
+
+    /** 去除印刷标签、下划线、标点后是否已无实际内容（空白考号区常识别出「考号」「____」等） */
+    private static boolean infoContentEmpty(String raw) {
+        if (raw == null) {
+            return true;
+        }
+        String s = raw.replaceAll("[\\s_\\-—－:：,，.。、|/\\\\]", "")
+                .replace("准考证号", "").replace("准考证", "")
+                .replace("考号", "").replace("涂卡", "")
+                .replace("姓名", "").replace("班级", "")
+                .replace("学校", "").replace("年级", "").replace("学号", "");
+        return s.isEmpty();
+    }
+
+    /** 考号手写 OCR：1~8 位数字都采纳（短学号也能识别）；普通识别无有效结果时再用增强识别兜底 */
+    private IdOcr ocrIdRegion(byte[] img) {
         if (img == null || !ocrClient.isAvailable()) {
-            return "";
+            return new IdOcr("", false);
         }
         byte[] scaled = scaleForOcr(img, 1200);
         try {
-            String text = digitsOnly(flat(String.join("", ocrClient.recognizeText(scaled))));
+            String raw = flat(String.join("", ocrClient.recognizeText(scaled)));
+            String text = digitsOnly(raw);
             if (text.matches("\\d{1,8}")) {
-                return text;
+                return new IdOcr(text, true);
             }
-            text = digitsOnly(flat(ocrClient.recognizeTextBest(scaled)));
-            return text.matches("\\d{1,8}") ? text : "";
+            // 普通识别只识别出印刷标签/下划线等占位内容：该区域基本为空白，跳过增强与整区兜底
+            if (!raw.trim().isEmpty() && infoContentEmpty(raw)) {
+                return new IdOcr("", false);
+            }
+            String enhancedRaw = flat(ocrClient.recognizeTextEnhanced(scaled));
+            String enhancedDigits = digitsOnly(enhancedRaw);
+            if (enhancedDigits.matches("\\d{1,8}")) {
+                return new IdOcr(enhancedDigits, true);
+            }
+            boolean hasContent = (!raw.trim().isEmpty() && !infoContentEmpty(raw))
+                    || (!enhancedRaw.trim().isEmpty() && !infoContentEmpty(enhancedRaw));
+            return new IdOcr("", hasContent);
         } catch (Exception e) {
-            return "";
+            return new IdOcr("", false);
         }
     }
 
