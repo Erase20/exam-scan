@@ -291,7 +291,6 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
 import http, { Q_TYPE_LABELS } from '../api'
 import QuestionEditDialog from '../components/QuestionEditDialog.vue'
 

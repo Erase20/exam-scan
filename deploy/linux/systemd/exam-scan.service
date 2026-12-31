@@ -7,6 +7,8 @@ Type=simple
 WorkingDirectory=@APP_ROOT@/backend
 # MySQL 账号密码通过环境变量 SPRING_DATASOURCE_USERNAME / SPRING_DATASOURCE_PASSWORD 提供
 EnvironmentFile=-/etc/exam-scan/mysql.env
+# 登录鉴权账号密码与签名密钥通过 EXAM_AUTH_USERNAME / EXAM_AUTH_PASSWORD / EXAM_AUTH_SECRET 提供
+EnvironmentFile=-/etc/exam-scan/auth.env
 # 如需回退内嵌 H2：把 --spring.profiles.active=mysql 改为 --spring.profiles.active=h2
 ExecStart=@JAVA_EXE@ @JAVA_OPTS@ -Dfile.encoding=UTF-8 -jar @APP_ROOT@/backend/exam-scan-1.0.0.jar --server.port=@BACKEND_PORT@ --spring.profiles.active=mysql --exam-scan.storage.root=@APP_ROOT@/data/storage --exam-scan.export.dir=@APP_ROOT@/data/export --exam-scan.ocr.engine=local --exam-scan.ocr.base-url=http://127.0.0.1:@OCR_PORT@ --spring.web.resources.static-locations=file:@APP_ROOT@/frontend/dist/,classpath:/static/
 Restart=always

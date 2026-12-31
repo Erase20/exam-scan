@@ -241,7 +241,6 @@
 <script setup>
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
 import http, { Q_TYPE_LABELS, Q_TYPE_OPTIONS } from '../api'
 import QuestionEditDialog from '../components/QuestionEditDialog.vue'
 import QuestionPickerDialog from '../components/QuestionPickerDialog.vue'

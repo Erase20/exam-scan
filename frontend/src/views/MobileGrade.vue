@@ -227,7 +227,6 @@
 <script setup>
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute } from 'vue-router'
-import { ElMessage } from 'element-plus'
 import http from '../api'
 import { compressImage, checkConn, uploadErrMsg } from '../utils/mobile'
 import PhotoFrame from '../components/PhotoFrame.vue'
@@ -253,7 +252,7 @@ let taskTimer = null
 const shownTaskIds = new Set() // 已完成且已切到结果卡的任务，避免轮询替换对象后重复处理
 const taskEditDlg = ref(false)
 const taskEdit = ref({ taskId: '', studentNo: '', studentName: '', className: '' })
-const gradeMode = ref(localStorage.getItem('examGradeMode') || 'ocr')
+const gradeMode = ref(localStorage.getItem('examGradeMode') || 'fast')
 const saveGradeMode = () => localStorage.setItem('examGradeMode', gradeMode.value)
 let pollTimer = null
 

@@ -73,7 +73,6 @@
 
 <script setup>
 import { ref, computed, onMounted } from 'vue'
-import { ElMessage } from 'element-plus'
 import http from '../api'
 import { compressImage, stamp, checkConn, uploadErrMsg } from '../utils/mobile'
 import PhotoFrame from '../components/PhotoFrame.vue'

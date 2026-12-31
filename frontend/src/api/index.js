@@ -1,6 +1,6 @@
 import axios from 'axios'
-import { ElMessage } from 'element-plus'
 import { computed, reactive } from 'vue'
+import { clearAuthUser, redirectToLogin } from '../utils/auth'
 
 const http = axios.create({ baseURL: '/api', timeout: 180000 })
 
@@ -17,6 +17,18 @@ http.interceptors.response.use(
     return d
   },
   err => {
+    const status = err.response?.status
+    const url = String(err.config?.url || '')
+    if (status === 401) {
+      clearAuthUser()
+      // /auth/me 由路由守卫处理跳转；其余接口登录过期时直接回登录页
+      if (!url.startsWith('/auth/')) {
+        redirectToLogin()
+      } else if (!url.startsWith('/auth/me')) {
+        ElMessage.error(err.response?.data?.message || '登录已过期，请重新登录')
+      }
+      return Promise.reject(err)
+    }
     ElMessage.error(err.response?.data?.message || err.message || '网络错误')
     return Promise.reject(err)
   }

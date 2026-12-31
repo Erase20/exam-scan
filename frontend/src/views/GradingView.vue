@@ -509,7 +509,6 @@
 
 <script setup>
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
 import { useRoute, useRouter } from 'vue-router'
 import QRCode from 'qrcode'
 import http, { Q_TYPE_LABELS } from '../api'
@@ -660,7 +659,7 @@ function recordSpanMethod({ row, columnIndex }) {
   return { rowspan: 0, colspan: 0 }
 }
 const savingScore = ref(false)
-const gradeMode = ref(localStorage.getItem('examGradeMode') || 'ocr')
+const gradeMode = ref(localStorage.getItem('examGradeMode') || 'fast')
 const saveGradeMode = () => localStorage.setItem('examGradeMode', gradeMode.value)
 const narrow = ref(window.innerWidth <= 768)
 const onNarrowResize = () => { narrow.value = window.innerWidth <= 768 }

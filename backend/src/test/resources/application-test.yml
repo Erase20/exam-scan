@@ -1,0 +1,40 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:examtest;MODE=MySQL;DATABASE_TO_LOWER=TRUE;CASE_INSENSITIVE_IDENTIFIERS=TRUE;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:db/schema-h2.sql
+      encoding: UTF-8
+      continue-on-error: true
+  h2:
+    console:
+      enabled: false
+
+mybatis-plus:
+  configuration:
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl
+
+exam-scan:
+  auth:
+    username: admin
+    password: test-pass-123
+    secret: test-secret-please-change
+    token-days: 1
+  storage:
+    root: ${java.io.tmpdir}/exam-scan-test-storage
+  export:
+    dir: ${java.io.tmpdir}/exam-scan-test-export
+  ocr:
+    engine: mock
+    base-url: http://127.0.0.1:1
+    timeout-seconds: 3
+  https:
+    enabled: false
+
+logging:
+  level:
+    com.examscan: warn

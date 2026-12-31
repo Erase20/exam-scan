@@ -51,7 +51,6 @@
 <script setup>
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute } from 'vue-router'
-import { ElMessage } from 'element-plus'
 import http, { Q_TYPE_LABELS } from '../api'
 
 const route = useRoute()

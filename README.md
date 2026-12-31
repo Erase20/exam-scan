@@ -63,9 +63,42 @@ exam-scan/
 
 ## 切换 MySQL
 
-1. 执行 `db/schema-mysql.sql` 建库
-2. 修改 `application-mysql.yml` 中的账号密码
+1. 执行 `backend/src/main/resources/db/schema-mysql.sql` 建库建表（幂等脚本，不会删除已有数据）
+2. 通过环境变量提供数据库账号密码（不要写进仓库）：
+   - `SPRING_DATASOURCE_USERNAME`、`SPRING_DATASOURCE_PASSWORD`（systemd 可放 `/etc/exam-scan/mysql.env`）
 3. 启动参数加 `--spring.profiles.active=mysql`
+4. 生产 MySQL 建议配置：`bind-address=127.0.0.1`、`mysqlx=OFF`、`innodb_buffer_pool_size=128M`、`disable_log_bin`、`performance_schema=OFF`
+
+## 登录鉴权
+
+- 系统默认启用登录保护：除登录页、帮助页外，`/api/**` 与 `/files/**` 均需登录（支持浏览器 HttpOnly Cookie 与 `Authorization: Bearer <token>`）。
+- 通过环境变量配置：`EXAM_AUTH_USERNAME`、`EXAM_AUTH_PASSWORD`、`EXAM_AUTH_SECRET`（systemd 可放 `/etc/exam-scan/auth.env`，权限 600）；`EXAM_AUTH_SECRET` 用于签名 token（默认 30 天有效），未配置时每次重启生成临时密钥。
+- 本地 H2 开发默认账号：`admin / examscan123`（生产 mysql profile 未配置 `EXAM_AUTH_PASSWORD` 会拒绝启动）。
+- 登录接口：`POST /api/auth/login`（`{"username","password"}`）、`GET /api/auth/me`、`POST /api/auth/logout`；同一 IP 连续 5 次密码错误锁定 5 分钟。
+
+## 运维备份与恢复
+
+- 服务器脚本在 `deploy/linux/backup/`：
+  - `mysql-backup.sh`：每日 `mysqldump --single-transaction` 压缩备份，保留 14 天（cron 03:30）
+  - `storage-backup.sh`：每日完整快照 `data/storage`，保留 7 天（cron 03:15）
+- 恢复演练要点：
+  - MySQL：将 dump 中表名加临时前缀导入同库校验 13 张表行数后删除临时表，或恢复到新库；
+  - 存储：从快照目录复制文件到临时目录做 SHA256 对比，确认与线上一致。
+- 回退 H2：systemd 中把 `--spring.profiles.active=mysql` 改回 `h2`，旧 H2 数据文件与切换前备份保留在 `/opt/exam-scan/backups/`。
+
+## OCR 与阅卷性能说明
+
+- 考生信息区仅识别手写考号（姓名/班级由考号查询考生库）；空白考号区只做 1 次普通 OCR 后提前结束，不再走增强与整区兜底；增强兜底走 `/ocr/recognize_enhanced` 单遍识别。
+- 阅卷模式默认 `fast`（快速截图，主观题人工判分），可在阅卷页切换为 `ocr`（额外识别主观题手写答案作打分参考）；`ocr` 模式主观题逐题增强识别，2 核服务器上耗时明显更长。
+
+## 自动化测试
+
+```bash
+# 后端测试（Spring Boot Test + H2 内存库 + MockMvc，无需 MySQL/OCR 服务）
+cd backend && mvn test
+```
+
+测试覆盖：登录/Cookie/Bearer 鉴权与限流、自定义答题卡创建/保存答案/渲染、阅卷列表（不含 detailJson）、重判/人工给分、成绩统计与错题统计、考生错题与 Excel 导出。
 
 ## 已验证的端到端测试
 

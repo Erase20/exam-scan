@@ -177,7 +177,6 @@
 
 <script setup>
 import { ref, reactive } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
 import { UploadFilled } from '@element-plus/icons-vue'
 import http, { Q_TYPE_LABELS } from '../api'
 import QuestionEditDialog from '../components/QuestionEditDialog.vue'

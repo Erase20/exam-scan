@@ -441,7 +441,6 @@
 <script setup>
 import { ref, reactive, computed, onMounted, nextTick } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage, ElMessageBox } from 'element-plus'
 import http from '../api'
 import { Q_TYPE_LABELS } from '../api'
 import BarChart from '../components/BarChart.vue'

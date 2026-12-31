@@ -16,6 +16,10 @@
           <template #title>{{ m.label }}</template>
         </el-menu-item>
       </el-menu>
+      <div v-if="authState.user" class="aside-user">
+        <span class="aside-user-name">{{ collapsed ? '👤' : `👤 ${authState.user.username}` }}</span>
+        <span v-if="!collapsed" class="aside-logout" @click="logout">退出</span>
+      </div>
       <div class="aside-fold" @click="toggleCollapse">
         <el-icon><Expand v-if="collapsed" /><Fold v-else /></el-icon>
         <span v-if="!collapsed">收起菜单</span>
@@ -28,6 +32,7 @@
         <el-icon class="m-burger" @click="menuOpen = true"><Menu /></el-icon>
         <span class="m-topbar-title">试卷识别系统</span>
         <router-link to="/m" class="m-home-link">手机版</router-link>
+        <span class="m-home-link m-logout" @click="logout">退出</span>
       </el-header>
       <el-drawer v-model="menuOpen" direction="ltr" size="230px" :with-header="false">
         <div class="logo drawer-logo">
@@ -41,6 +46,10 @@
             <el-icon><component :is="m.icon" /></el-icon>{{ m.label }}
           </el-menu-item>
         </el-menu>
+        <div v-if="authState.user" class="drawer-user">
+          <span>👤 {{ authState.user.username }}</span>
+          <span class="drawer-logout" @click="logout">退出登录</span>
+        </div>
       </el-drawer>
     </template>
 
@@ -52,10 +61,11 @@
 
 <script setup>
 import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { Menu, Close, Fold, Expand, Odometer, Camera, Collection, CollectionTag, Document, Grid, Checked, UploadFilled, DataAnalysis, User } from '@element-plus/icons-vue'
 import { isMobile } from './utils/mobile'
-import { loadQuestionTypes } from './api'
+import http, { loadQuestionTypes } from './api'
+import { authState, clearAuthUser } from './utils/auth'
 
 const menus = [
   { path: '/', icon: Odometer, label: '工作台' },
@@ -71,6 +81,7 @@ const menus = [
 ]
 
 const route = useRoute()
+const router = useRouter()
 const mobile = ref(isMobile())
 const menuOpen = ref(false)
 // 菜单收缩状态：记忆用户选择；窄屏（含平板）默认收起
@@ -85,11 +96,28 @@ function toggleCollapse() {
 
 const onResize = () => { mobile.value = isMobile() }
 
-watch(() => route.path, () => { menuOpen.value = false })
+let qTypesLoaded = false
+function ensureQuestionTypes() {
+  if (qTypesLoaded || route.meta.public) return
+  qTypesLoaded = true
+  loadQuestionTypes()
+}
+
+async function logout() {
+  try { await http.post('/auth/logout') } catch (e) { /* 忽略网络错误，本地状态照常清理 */ }
+  clearAuthUser()
+  localStorage.removeItem('examAuthUser')
+  router.replace('/login')
+}
+
+watch(() => route.path, () => {
+  menuOpen.value = false
+  ensureQuestionTypes()
+})
 
 onMounted(() => {
   window.addEventListener('resize', onResize)
-  loadQuestionTypes()
+  ensureQuestionTypes()
 })
 onBeforeUnmount(() => window.removeEventListener('resize', onResize))
 </script>
@@ -111,6 +139,20 @@ onBeforeUnmount(() => window.removeEventListener('resize', onResize))
   flex-shrink: 0;
 }
 .aside-fold:hover { color: #409EFF; }
+.aside-user {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 8px 14px; color: #bfcbd9; font-size: 12px; border-top: 1px solid rgba(255,255,255,.08);
+  flex-shrink: 0;
+}
+.aside-user-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aside-logout { color: #79bbff; cursor: pointer; flex-shrink: 0; }
+.aside-logout:hover { color: #fff; }
+.drawer-user {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 12px 16px; color: #606266; font-size: 13px; border-top: 1px solid #ebeef5;
+}
+.drawer-logout { color: #409EFF; cursor: pointer; }
+.m-logout { cursor: pointer; }
 .logo.mini { font-size: 0; }
 .drawer-close { margin-left: auto; cursor: pointer; color: #909399; padding-right: 4px; }
 

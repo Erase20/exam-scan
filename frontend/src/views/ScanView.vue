@@ -233,7 +233,6 @@
 <script setup>
 import { ref, computed, onMounted, nextTick, onBeforeUnmount, watch } from 'vue'
 import { UploadFilled } from '@element-plus/icons-vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
 import http, { Q_TYPE_LABELS } from '../api'
 import SplitEditor from '../components/SplitEditor.vue'
 import QuestionEditDialog from '../components/QuestionEditDialog.vue'

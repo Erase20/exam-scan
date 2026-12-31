@@ -36,6 +36,12 @@ mybatis-plus:
 
 # ---- 业务配置 ----
 exam-scan:
+  # 登录鉴权：生产环境请通过环境变量 EXAM_AUTH_USERNAME / EXAM_AUTH_PASSWORD / EXAM_AUTH_SECRET 覆盖
+  auth:
+    username: ${EXAM_AUTH_USERNAME:admin}
+    password: ${EXAM_AUTH_PASSWORD:examscan123}
+    secret: ${EXAM_AUTH_SECRET:}
+    token-days: 30
   storage:
     # 上传文件与切图存放目录（绝对路径）
     root: C:/Users/Administrator/Documents/workbuddy/exam-scan/data/storage

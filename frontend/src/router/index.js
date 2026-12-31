@@ -1,9 +1,12 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { isMobile } from '../utils/mobile'
+import { authState, clearAuthUser, setAuthUser } from '../utils/auth'
+import http from '../api'
 
 const router = createRouter({
   history: createWebHistory(),
   routes: [
+    { path: '/login', component: () => import('../views/LoginView.vue'), meta: { plain: true, public: true } },
     { path: '/', component: () => import('../views/Dashboard.vue') },
     { path: '/scan', component: () => import('../views/ScanView.vue') },
     { path: '/questions', component: () => import('../views/QuestionBank.vue') },
@@ -25,8 +28,23 @@ const router = createRouter({
   ],
 })
 
-// 手机访问站点首页时自动进手机版主页；手机版里点「完整电脑版界面」（写入 pcPref）后不再跳转
-router.beforeEach((to, from, next) => {
+// 登录守卫：除登录页外都需要已登录（Cookie 会话，通过 /auth/me 校验）
+router.beforeEach(async (to, from, next) => {
+  if (to.meta.public) {
+    next()
+    return
+  }
+  if (!authState.checked || !authState.user) {
+    try {
+      const me = await http.get('/auth/me')
+      setAuthUser(me)
+    } catch (e) {
+      clearAuthUser()
+      next({ path: '/login', query: { redirect: to.fullPath } })
+      return
+    }
+  }
+  // 手机访问站点首页时自动进手机版主页；手机版里点「完整电脑版界面」（写入 pcPref）后不再跳转
   if (to.path === '/' && isMobile() && !sessionStorage.getItem('pcPref')) {
     next('/m')
   } else {

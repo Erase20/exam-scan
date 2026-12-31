@@ -88,14 +88,41 @@ Exam Scan 纸质试卷智能扫描系统 —— Linux / 云服务器部署包
 
 九、切换到 MySQL 8（可选）
   1) 在 MySQL 执行 backend/db/schema-mysql.sql 建库建表；
-  2) 启动参数追加（可写入 env.sh 或 systemd 的 ExecStart）：
+  2) 通过环境变量提供账号密码（不要写进启动参数或仓库），例如 /etc/exam-scan/mysql.env（chmod 600）：
+       SPRING_DATASOURCE_USERNAME=exam_scan
+       SPRING_DATASOURCE_PASSWORD=你的密码
+  3) systemd 服务增加 EnvironmentFile=/etc/exam-scan/mysql.env，启动参数追加：
        --spring.profiles.active=mysql
-       --spring.datasource.url=jdbc:mysql://127.0.0.1:3306/exam_scan?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai
-       --spring.datasource.username=root
-       --spring.datasource.password=你的密码
-  3) 重启。mysql profile 不会自动建表，必须先用脚本建表。
+  4) 重启。mysql profile 不会自动建表，必须先用脚本建表。
 
-十、常见问题
+十、登录鉴权（必需）
+  1) 创建 /etc/exam-scan/auth.env（chmod 600），内容示例：
+       EXAM_AUTH_USERNAME=admin
+       EXAM_AUTH_PASSWORD=强密码
+       EXAM_AUTH_SECRET=随机长字符串
+  2) systemd 服务增加 EnvironmentFile=/etc/exam-scan/auth.env；
+  3) mysql profile 下未配置 EXAM_AUTH_PASSWORD 会拒绝启动；本地 H2 默认账号 admin / examscan123；
+  4) 登录后浏览器使用 HttpOnly Cookie 保持会话（默认 30 天），接口也支持 Authorization: Bearer <token>。
+  5) 忘记密码：修改 /etc/exam-scan/auth.env 后 `systemctl restart exam-scan`（旧 token 自动失效）。
+
+十一、生产备份与恢复（MySQL + 存储 + OCR 服务）
+  脚本：deploy/linux/backup/mysql-backup.sh、storage-backup.sh
+  cron（/etc/cron.d/）：
+      30 3 * * * root /opt/exam-scan/backups/mysql-backup.sh >> /opt/exam-scan/backups/mysql-backup.log 2>&1
+      15 3 * * * root /opt/exam-scan/backups/storage-backup.sh >> /opt/exam-scan/backups/storage-backup.log 2>&1
+  备份目录：/opt/exam-scan/backups/
+    mysql/YYYYMMDD-HHMMSS.sql.gz      保留 14 天
+    storage/YYYYMMDD/                 保留 7 天
+    exam-scan-1.0.0-*.jar             升级前回滚用 jar
+    pre-mysql-*.tar.gz                切换 MySQL 前完整备份
+  恢复演练：将 MySQL dump 的表名加 restore_ 前缀导入同库核对 13 张表行数后删除；存储快照抽样做 SHA256 对比。
+  OCR 服务：代码在 /opt/exam-scan/ocr-service（systemd: exam-ocr），改动后 `systemctl restart exam-ocr`。
+
+十二、OCR 服务与阅卷模式
+  - 空白考号区仅 1 次普通 OCR 后提前结束；增强兜底使用 /ocr/recognize_enhanced 单遍识别；
+  - 阅卷默认模式为 fast（快速截图，主观题人工判分），可在阅卷页切换 ocr（额外识别主观题手写答案参考）。
+
+十三、常见问题
   - 启动报 “Unsupported class file major version”：Java 不是 21，装 JDK 21 并确认 `java -version`。
   - 提示未找到 java / python3：先执行 install-deps.sh，或设置 JAVA_HOME。
   - OCR 依赖安装失败：确认 Python 3.11+，并已安装 libgl1、libglib2.0-0（Rocky：mesa-libGL、glib2）。
@@ -104,7 +131,7 @@ Exam Scan 纸质试卷智能扫描系统 —— Linux / 云服务器部署包
   - 内存不足/OOM：调小 env.sh 中 JAVA_OPTS（如 -Xmx768m），或升级到 4G 内存。
   - 云安全组已放行仍打不开：检查服务器本机防火墙（ufw/firewalld）与 8091 监听地址。
 
-十一、验证清单
+十四、验证清单
   [ ] bash status.sh：Backend 200、OCR 200
   [ ] 浏览器打开 http://<IP>:8091/ 看到首页
   [ ] 上传一张试卷图片能识别出题目

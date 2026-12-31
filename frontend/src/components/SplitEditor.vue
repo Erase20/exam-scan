@@ -91,7 +91,6 @@
 
 <script setup>
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
-import { ElMessage } from 'element-plus'
 
 const TYPE_LABEL = { TEXT: '文字', IMAGE: '图片', TABLE: '表格' }
 

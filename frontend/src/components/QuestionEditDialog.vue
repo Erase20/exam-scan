@@ -87,7 +87,6 @@
 
 <script setup>
 import { ref, computed, watch } from 'vue'
-import { ElMessage } from 'element-plus'
 import http, { Q_TYPE_LABELS } from '../api'
 
 const props = defineProps({
