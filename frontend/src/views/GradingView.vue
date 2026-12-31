@@ -414,6 +414,16 @@
                        @click="switchMarkStudent(1)">
               下一位学生 →
             </el-button>
+            <span class="mark-student-jump">
+              <span class="mark-jump-label">跳转到</span>
+              <el-select :model-value="markNavGradeId" size="small" filterable class="mark-student-select"
+                         placeholder="姓名 / 考号" :disabled="markLoading || !markNavList.length"
+                         @change="jumpMarkStudent">
+                <el-option v-for="(r, idx) in markNavList" :key="r.id"
+                           :label="`${idx + 1}. ${r.studentName || '待确认'}（${r.studentNo || '未识别'}）`"
+                           :value="String(r.id)" />
+              </el-select>
+            </span>
             <span v-if="markPaperTitle" class="mark-student-exam">考试：{{ markPaperTitle }}</span>
             <span v-if="markCurrentRow?.studentNo || markCurrentRow?.studentName" class="mark-student-exam">
               当前：{{ markCurrentRow.studentName || '待确认' }}（{{ markCurrentRow.studentNo || '未识别' }}）
@@ -1012,6 +1022,14 @@ function switchMarkStudent(delta) {
   const next = idx + delta
   if (idx < 0 || next < 0 || next >= list.length) return
   const row = list[next]
+  openMarkById(row.id, 0, `${row.studentName || '待确认'}（${row.studentNo || '考号未识别'}）`, { fromNav: true })
+}
+const markNavGradeId = computed(() =>
+  markData.value?.gradeId != null ? String(markData.value.gradeId) : '')
+function jumpMarkStudent(val) {
+  if (markLoading.value || val == null || val === '') return
+  const row = markNavList.value.find(r => String(r.id) === String(val))
+  if (!row || String(row.id) === String(markData.value?.gradeId)) return
   openMarkById(row.id, 0, `${row.studentName || '待确认'}（${row.studentNo || '考号未识别'}）`, { fromNav: true })
 }
 
@@ -1942,6 +1960,9 @@ onBeforeUnmount(() => {
 }
 .mark-student-pos { font-size: 13px; color: #303133; font-weight: 600; min-width: 110px; text-align: center; }
 .mark-student-exam { font-size: 12px; color: #909399; }
+.mark-student-jump { display: inline-flex; align-items: center; gap: 6px; }
+.mark-jump-label { font-size: 12px; color: #909399; }
+.mark-student-select { width: 230px; }
 .mark-page-nav { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
 .mark-body { display: flex; gap: 16px; align-items: flex-start; }
 .mark-img-area { flex: 1 1 auto; min-width: 0; display: flex; justify-content: center; }
