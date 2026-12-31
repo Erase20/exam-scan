@@ -24,8 +24,24 @@
         <el-button @click="$router.push('/grading')">✅ 扫描阅卷</el-button>
       </el-space>
     </div>
+    <div class="page-card help-card">
+      <h3 style="margin-top:0">📖 使用帮助与提分指南</h3>
+      <p class="help-desc">
+        全面介绍系统功能与操作方法，重点讲解如何用系统精准筛出后进生与临界生、定位高频错题、分层补救、导出个性化错题重测卷并跟踪成绩变化，持续提高班级成绩。
+      </p>
+      <a href="/help.html" target="_blank" rel="noopener" class="help-link">打开帮助说明 →</a>
+    </div>
   </div>
 </template>
+<style scoped>
+.help-card { border-left: 4px solid #409eff; }
+.help-desc { margin: 8px 0 12px; color: #606266; font-size: 14px; line-height: 1.7; }
+.help-link {
+  display: inline-block; padding: 8px 18px; border-radius: 8px;
+  background: #409eff; color: #fff; font-size: 14px; text-decoration: none;
+}
+.help-link:hover { background: #337ecc; }
+</style>
 <script setup>
 import { ref, onMounted } from 'vue'
 import http, { Q_TYPE_LABELS } from '../api'

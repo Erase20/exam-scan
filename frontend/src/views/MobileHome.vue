@@ -30,6 +30,15 @@
       </router-link>
     </div>
 
+    <a href="/help.html" target="_blank" rel="noopener" class="m-help">
+      <span class="m-help-icon">📖</span>
+      <span class="m-help-body">
+        <b>使用帮助与提分指南</b>
+        <small>重点：如何转化后进生、提高成绩</small>
+      </span>
+      <span class="m-arrow">›</span>
+    </a>
+
     <div class="m-card">
       <div class="m-card-head">电脑版功能入口</div>
       <router-link v-for="m in links" :key="m.path" :to="m.path" class="m-link">
@@ -75,6 +84,15 @@ function goPc() {
 .m-entry-t { font-size: 15px; font-weight: 600; }
 .m-entry-s { font-size: 11px; color: #909399; }
 .m-card { background: #fff; border-radius: 12px; padding: 14px; box-shadow: 0 1px 4px rgba(0,0,0,.06); }
+.m-help {
+  display: flex; align-items: center; gap: 10px; margin-bottom: 14px; padding: 14px;
+  background: #fff; border-radius: 12px; box-shadow: 0 1px 4px rgba(0,0,0,.06);
+  text-decoration: none; color: #303133; border-left: 4px solid #409eff;
+}
+.m-help-icon { font-size: 26px; flex-shrink: 0; }
+.m-help-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.m-help-body b { font-size: 15px; }
+.m-help-body small { font-size: 11px; color: #909399; }
 .m-card-head { font-weight: 600; font-size: 14px; margin-bottom: 6px; }
 .m-link {
   display: flex; justify-content: space-between; align-items: center;

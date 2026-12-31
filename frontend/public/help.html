@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>使用帮助与提分指南 · 试卷智能扫描识别系统</title>
+<style>
+  :root {
+    --blue: #409eff; --blue-soft: #ecf5ff; --blue-line: #b3d8ff;
+    --green: #67c23a; --green-soft: #f0f9eb;
+    --orange: #e6a23c; --orange-soft: #fdf6ec;
+    --red: #f56c6c; --red-soft: #fef0f0;
+    --text: #303133; --sub: #606266; --muted: #909399; --line: #e4e7ed; --bg: #f5f7fa;
+  }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    line-height: 1.8; font-size: 15px;
+  }
+  a { color: var(--blue); text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .topbar {
+    background: linear-gradient(135deg, #409eff, #6f42c1); color: #fff;
+    padding: 26px 20px 30px; text-align: center;
+  }
+  .topbar h1 { margin: 0 0 8px; font-size: 26px; letter-spacing: .5px; }
+  .topbar p { margin: 0; font-size: 14px; opacity: .9; }
+  .topbar .home-link {
+    display: inline-block; margin-top: 14px; padding: 6px 16px; border-radius: 18px;
+    background: rgba(255,255,255,.18); color: #fff; font-size: 13px;
+  }
+  .layout { max-width: 1120px; margin: 20px auto 60px; padding: 0 16px; display: flex; gap: 18px; align-items: flex-start; }
+  .toc {
+    width: 230px; flex: 0 0 230px; position: sticky; top: 16px;
+    background: #fff; border-radius: 12px; padding: 14px 12px; box-shadow: 0 1px 4px rgba(0,0,0,.06);
+    font-size: 13px; max-height: calc(100vh - 32px); overflow-y: auto;
+  }
+  .toc b { display: block; font-size: 14px; margin-bottom: 8px; color: var(--text); }
+  .toc a { display: block; padding: 5px 8px; border-radius: 6px; color: var(--sub); }
+  .toc a:hover { background: var(--blue-soft); color: var(--blue); text-decoration: none; }
+  .toc a.sub { padding-left: 20px; font-size: 12px; color: var(--muted); }
+  .content { flex: 1; min-width: 0; }
+  .card {
+    background: #fff; border-radius: 12px; padding: 22px 24px; margin-bottom: 16px;
+    box-shadow: 0 1px 4px rgba(0,0,0,.06);
+  }
+  .card h2 {
+    margin: 0 0 14px; font-size: 20px; padding-left: 12px; border-left: 4px solid var(--blue);
+  }
+  .card h3 { margin: 20px 0 8px; font-size: 16px; color: #1f2d3d; }
+  .card h4 { margin: 14px 0 6px; font-size: 14px; color: var(--sub); }
+  .card p { margin: 8px 0; }
+  .card ul, .card ol { margin: 8px 0; padding-left: 22px; }
+  .card li { margin: 5px 0; }
+  .lead { color: var(--sub); font-size: 14px; }
+  .tag {
+    display: inline-block; padding: 1px 8px; border-radius: 10px; font-size: 12px;
+    background: var(--blue-soft); color: var(--blue); margin-right: 4px;
+  }
+  .tag.green { background: var(--green-soft); color: #529b2e; }
+  .tag.orange { background: var(--orange-soft); color: #b88230; }
+  .tag.red { background: var(--red-soft); color: #c45656; }
+  .tip, .warn, .ok {
+    border-radius: 8px; padding: 10px 14px; margin: 12px 0; font-size: 14px;
+  }
+  .tip { background: var(--blue-soft); border: 1px solid var(--blue-line); color: #337ecc; }
+  .warn { background: var(--orange-soft); border: 1px solid #f3d19e; color: #a06b1d; }
+  .ok { background: var(--green-soft); border: 1px solid #c2e7b0; color: #4b8a2a; }
+  .steps { counter-reset: step; list-style: none; padding-left: 0 !important; }
+  .steps > li {
+    position: relative; padding: 10px 12px 10px 48px; margin: 10px 0;
+    background: #fafcff; border: 1px solid #e8f1fb; border-radius: 10px;
+  }
+  .steps > li::before {
+    counter-increment: step; content: counter(step);
+    position: absolute; left: 14px; top: 12px; width: 24px; height: 24px;
+    border-radius: 50%; background: var(--blue); color: #fff;
+    font-size: 13px; font-weight: 700; line-height: 24px; text-align: center;
+  }
+  .steps > li b { color: #1f2d3d; }
+  .flow {
+    display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 0;
+  }
+  .flow span {
+    background: var(--blue-soft); color: #337ecc; border: 1px solid var(--blue-line);
+    border-radius: 8px; padding: 6px 10px; font-size: 13px;
+  }
+  .flow i { color: var(--muted); font-style: normal; }
+  table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 14px; }
+  th, td { border: 1px solid var(--line); padding: 8px 10px; text-align: left; vertical-align: top; }
+  th { background: #f5f7fa; color: var(--sub); font-weight: 600; white-space: nowrap; }
+  .faq-q { font-weight: 600; color: #1f2d3d; margin: 14px 0 2px; }
+  .faq-a { margin: 0 0 6px; color: var(--sub); }
+  .checklist { list-style: none; padding-left: 0 !important; }
+  .checklist li { padding-left: 26px; position: relative; }
+  .checklist li::before {
+    content: "☐"; position: absolute; left: 2px; top: 0; color: var(--blue); font-size: 16px;
+  }
+  .footer { text-align: center; color: var(--muted); font-size: 12px; margin-top: 20px; }
+  .back-home-m { display: none; }
+  @media (max-width: 860px) {
+    .topbar { padding: 20px 14px 22px; }
+    .topbar h1 { font-size: 21px; }
+    .layout { flex-direction: column; padding: 0 10px; margin-top: 12px; }
+    .toc { position: static; width: 100%; flex: none; max-height: none; }
+    .toc a { display: inline-block; margin: 2px 4px 2px 0; padding: 4px 10px; background: #f5f7fa; }
+    .toc a.sub { display: none; }
+    .card { padding: 16px 14px; }
+    .card h2 { font-size: 17px; }
+    table { font-size: 12px; }
+    th, td { padding: 6px 6px; }
+    .flow span { font-size: 12px; padding: 4px 8px; }
+  }
+  @media print {
+    body { background: #fff; font-size: 12pt; }
+    .topbar { background: #fff; color: #000; border-bottom: 2px solid #333; padding: 10px 0; }
+    .topbar .home-link, .toc { display: none; }
+    .layout { display: block; margin: 0; padding: 0; }
+    .card { box-shadow: none; border: none; padding: 0; margin: 0 0 18px; break-inside: avoid; }
+    .card h2 { break-after: avoid; }
+    a { color: #000; text-decoration: none; }
+  }
+</style>
+</head>
+<body>
+  <div class="topbar">
+    <h1>📖 使用帮助与提分指南</h1>
+    <p>试卷智能扫描识别系统 · 重点说明如何用系统转化后进生、提高成绩</p>
+    <a class="home-link" href="/">← 返回系统首页</a>
+  </div>
+
+  <div class="layout">
+    <nav class="toc">
+      <b>目录</b>
+      <a href="#overview">一、系统能做什么</a>
+      <a href="#quickstart">二、从零到第一次阅卷</a>
+      <a href="#focus">三、核心专题：转化后进生、提高成绩</a>
+      <a class="sub" href="#focus-1">1. 精准筛出后进生与临界生</a>
+      <a class="sub" href="#focus-2">2. 找到真正的失分点</a>
+      <a class="sub" href="#focus-3">3. 针对性补救教学</a>
+      <a class="sub" href="#focus-4">4. 个性化错题重测</a>
+      <a class="sub" href="#focus-5">5. 跟踪变化、持续迭代</a>
+      <a class="sub" href="#focus-6">6. 分层提分与实施节奏</a>
+      <a href="#modules">四、各功能模块速查</a>
+      <a href="#faq">五、常见问题</a>
+      <a href="#checklist">六、每次考后提分清单</a>
+    </nav>
+
+    <main class="content">
+      <!-- 一、总览 -->
+      <section class="card" id="overview">
+        <h2>一、系统能做什么</h2>
+        <p class="lead">本系统覆盖「试卷扫描入库 → 智能组卷 → 生成答题卡 → 扫描阅卷 → 统计分析 → 针对性重测」的完整教学闭环，既能减轻教师阅卷统计负担，更重要的是能把每一次考试的数据转化为后进生帮扶和全班提分的具体行动。</p>
+        <div class="flow">
+          <span>📷 扫描/导入题目</span><i>→</i>
+          <span>📝 智能组卷</span><i>→</i>
+          <span>🗒 生成答题卡</span><i>→</i>
+          <span>✅ 扫描阅卷（电脑/手机）</span><i>→</i>
+          <span>📊 阅卷统计与数据观察</span><i>→</i>
+          <span>🎯 错题重组卷 / 错题重测卷</span><i>→</i>
+          <span>🔁 重测跟踪提分</span>
+        </div>
+        <table>
+          <tr><th>环节</th><th>系统能力</th><th>对提分的价值</th></tr>
+          <tr><td>题库</td><td>扫描识别试卷切题入库；Word/Excel/PDF 文档导入；按学科、年级、题型、难度、课号、知识点检索</td><td>积累本校/本学科题目，方便按薄弱点快速抽题</td></tr>
+          <tr><td>组卷</td><td>按题型、题量、分值自动组卷；从题库手动挑题组卷；支持错题一键重新组卷</td><td>快速生成分层练习、补救练习和错题重练卷</td></tr>
+          <tr><td>答题卡</td><td>按试卷自动生成答题卡；支持新建/编辑自定义 A4 答题卡（可设多页、题量、分值、大小）；可设置答案、预览、打印、下载 PDF</td><td>普通印刷即可机读，考试和重测都能用</td></tr>
+          <tr><td>阅卷</td><td>电脑上传扫描件或手机拍照；客观题自动判分、主观题人工复核；多页答题卡按页提示续扫；支持批量扫描与实时出分</td><td>考后当天甚至当堂出分，缩短反馈周期</td></tr>
+          <tr><td>统计</td><td>阅卷统计：分数段、班级均分、及格率、成绩走势、成绩阶梯图、成绩明细、错题统计（出错率+失分名单）；手机端数据观察：按班级看分值分布与明细</td><td>快速定位低分学生、薄弱班级和高频错题</td></tr>
+          <tr><td>重测</td><td>按考生导出「错题重测卷」Word（按人分组、不含答案）；错题重新组卷生成新试卷</td><td>让后进生只练自己的错题，练完可再次机读阅卷对比</td></tr>
+        </table>
+      </section>
+
+      <!-- 二、快速上手 -->
+      <section class="card" id="quickstart">
+        <h2>二、从零到第一次阅卷（首次使用五步）</h2>
+        <ol class="steps">
+          <li><b>准备考生名单</b>：进入「考生管理」，点「下载导入模板」，按模板填写考号、姓名、班级、年级、性别后用「导入名单 (Excel)」导入。系统靠考号自动带出姓名和班级，所以名单越准确，后续统计越可靠。</li>
+          <li><b>准备题库</b>：进入「扫描识别」上传试卷照片识别切题；或在「文档导入」上传 Word / Excel / PDF 批量导入；也可在「题库搜题」手工新增/编辑题目，并补充标准答案、解析、难度、知识点。</li>
+          <li><b>组卷</b>：进入「智能组卷」，用「自动组卷」按题型、题量、每题分值、目标总分生成试卷；或用「自定义组卷」从题库挑题。也可以在「阅卷统计 → 错题统计」勾选错题一键「错题重新组卷」。</li>
+          <li><b>生成并打印答题卡</b>：进入「答题卡」或试卷详情页生成答题卡；需要特殊版式时用「新建自定义答题卡」设置页数、大题、题量、分值和大小。生成后到「设置答案」核对/录入标准答案（可批量录入），再「打印」或「下载PDF」。多页答题卡请按页分别打印。</li>
+          <li><b>扫描阅卷</b>：电脑端「扫描阅卷」选择试卷，上传扫描件（可多选）；或让老师在手机端打开「拍照阅卷」拍答题卡。客观题自动判分后，主观题在电脑或手机「快速打分」里给分并确认，统计结果随即刷新。</li>
+        </ol>
+        <div class="tip">💡 手机与电脑连同一个 WiFi 即可手机拍照阅卷；手机端入口在首页选择「手机版」，或电脑端「扫描阅卷」里的二维码。</div>
+      </section>
+
+      <!-- 三、核心专题 -->
+      <section class="card" id="focus">
+        <h2>三、核心专题：用系统转化后进生、提高成绩</h2>
+        <p class="lead">转化后进生的关键不是“多做题”，而是<b>找准人 → 找准题 → 分层补 → 限时重测 → 看到进步</b>。下面这套闭环可直接在系统中落地，建议每次考试后按步骤执行。</p>
+        <div class="ok">🎯 目标：让每一名后进生都清楚“我错在哪、我该练什么、我下次能提高多少”，让教师把时间花在最需要帮助的学生和高频错题上。</div>
+
+        <h3 id="focus-1">第 1 步：精准筛出后进生与临界生</h3>
+        <p><b>用「阅卷统计」：</b>进入「阅卷统计」，选择本场考试（试卷）和班级，查看：</p>
+        <ul>
+          <li><b>分数段人数分布</b>：看低分段、不及格段人数，判断后进生面有多大。</li>
+          <li><b>成绩阶梯图</b>：可自定义「低分线 / 及格线 / 良好线 / 优秀线」，人物卡按总分从低到高排列，一眼看出低分和不及格学生名单与人数。</li>
+          <li><b>成绩明细</b>：按总分排序，查看每名学生的客观题、主观题、总分、得分率；点「答卷详情」可直接看该生卷面与作答。点「导出成绩明细」可导出表格留档或发给班主任/家长。</li>
+          <li><b>班级成绩汇总</b>：对比各班平均分、最高分、最低分、及格率，找出需要重点帮扶的班级。</li>
+        </ul>
+        <p><b>用「手机端数据观察」：</b>手机打开「数据观察」，选择考试场次和班级，排序选「分值 ↑」，即可按分数从低到高查看学生成绩分布图与明细，适合在教室、走廊随时查看。</p>
+        <p><b>用「考生管理」：</b>按班级、参加试卷筛选，点击「成绩（低→高）」或「错题数（多→少）」排序，按考号/姓名搜索，快速锁定“低分且错题多”的重点帮扶对象。</p>
+        <div class="tip">💡 建议把学生分成三层：<b>后进生</b>（低分/不及格，先补基础与信心）、<b>临界生</b>（及格/良好线附近，抓中档题和易错题）、<b>优等生</b>（拔高与拓展）。每层使用不同的练习卷和不同的重测目标。</div>
+
+        <h3 id="focus-2">第 2 步：找到真正的失分点</h3>
+        <ul>
+          <li><b>看高频错题</b>：在「阅卷统计 → 错题统计」中，题目已按<b>出错率从高到低</b>排序，同时显示失分人数/参考人数。</li>
+          <li><b>展开看失分名单</b>：点行首展开，直接看到每道题有哪些学生失分、作答是什么、得了多少分；点「看答卷」查看该生原卷作答，区分是知识点不会、审题失误、计算错误还是书写不规范。</li>
+          <li><b>看题目详情</b>：点题号或大题名称，可查看题干、选项、标准答案和解析；讲评前可打开「隐藏答案」让学生先独立思考。</li>
+          <li><b>按学生看错题</b>：在「考生管理」中点击学生行里的「错题号」，可直接查看该生所有错题，跨试卷前后翻题，方便个别辅导。</li>
+        </ul>
+        <div class="ok">✅ 判断后进生的主要失分来源：如果多道后进生都错同一批基础题，优先做全班补救；如果只是个别学生错，进入个别化错题重测。</div>
+
+        <h3 id="focus-3">第 3 步：针对性补救教学</h3>
+        <ol class="steps">
+          <li><b>生成错题重练卷</b>：在「阅卷统计 → 错题统计」勾选出错率最高的题目（可跨题多选），点「错题重新组卷（N）」，系统会新建一份如「××考试错题重练」的试卷，按题型自动归入大题并跳过重复题。</li>
+          <li><b>补基础题</b>：若后进生连基础概念都不会，到「智能组卷 → 自定义组卷」，按学科、年级、难度（建议先 1~2★）、课号、知识点从题库筛选基础题，手动挑题组成「基础补救卷」。</li>
+          <li><b>分层布置</b>：同一份试卷可给临界生用中档题组卷；优等生用难度更高的拓展题。组卷时可调整每题分值与目标总分，方便控制练习量（后进生题量宜少而精）。</li>
+          <li><b>生成答题卡并阅卷</b>：为补救卷生成答题卡（自定义答题卡可快速设置题量、分值和页数），设置标准答案后打印；练习后同样可扫描阅卷，继续用数据看补救是否有效。</li>
+          <li><b>课堂讲评</b>：用「错题详情」最大化展示题干、解析和失分名单，先隐藏答案让学生重做，再对照讲解；对个别错因（审题、计算、书写）当场纠正。</li>
+        </ol>
+
+        <h3 id="focus-4">第 4 步：个性化错题重测（给每名后进生一份“专属卷”）</h3>
+        <ol class="steps">
+          <li>进入「考生管理」，筛选本场考试和班级，排序选「成绩（低→高）」或「错题数（多→少）」。</li>
+          <li>勾选要帮扶的后进生（可多选），点击「导出错题重测卷 (Word)」。系统会按考生分组生成 Word：每名学生单独起页，只含该生自己的错题，不含答案，可直接打印发放。</li>
+          <li>让学生独立限时重做（建议先做原错题，再合卷订正），教师批改或用系统再次扫描阅卷/人工核对。</li>
+          <li>一周后再测一次同类题，对比正确率变化。若使用系统内的新试卷/答题卡，可直接重新扫描阅卷进入统计。</li>
+        </ol>
+        <div class="tip">💡 导出时若勾选了学生，只导出勾选的这些学生；不勾选则按当前筛选条件（试卷、班级、关键词）导出。</div>
+
+        <h3 id="focus-5">第 5 步：跟踪变化、持续迭代</h3>
+        <ul>
+          <li><b>看班级指标变化</b>：每次考试/重测后在「阅卷统计」对比本班平均分、及格率、低分人数、优秀率的变化；用「成绩走势」看整体进步趋势。</li>
+          <li><b>看错题出错率</b>：讲评补救后再次统计，关注原来高出错率的题是否下降，未下降的题进入「第二轮重测」。</li>
+          <li><b>看个人进步</b>：手机端「数据观察」按分值排序查看学生名单变化；用「导出成绩汇总表」建立后进生档案（考号、姓名、班级、历次成绩、错题号）。</li>
+          <li><b>及时正向反馈</b>：对比进步学生名单予以表扬，给后进生设定“小目标”（如本次重测把 3 道错题做对），形成正向循环。</li>
+        </ul>
+
+        <h3 id="focus-6">第 6 步：分层提分与实施节奏建议</h3>
+        <table>
+          <tr><th>学生类型</th><th>系统里的识别方式</th><th>建议做法</th></tr>
+          <tr><td>后进生（低分/不及格）</td><td>成绩明细/阶梯图低分段；成绩升序；错题数多</td><td>只抓基础题和高频错题；减少题量、降低难度；每周 1~2 次小步重测；家长同步，优先建立信心</td></tr>
+          <tr><td>临界生（及格/良好线附近）</td><td>分数段分布中及格线上下、良好线附近；阶梯图对应等级</td><td>主抓中档题和易错题，用「错题重新组卷」集中训练；错题重测卷限时完成，目标是稳定跨线</td></tr>
+          <tr><td>优等生</td><td>高分段、优秀线以上</td><td>用高难度拓展题组卷；压轴题与综合题训练，鼓励讲题分享</td></tr>
+        </table>
+        <p><b>推荐节奏（可按学校实际调整）：</b></p>
+        <ol>
+          <li><b>考后 0~1 天</b>：完成扫描阅卷和主观题确认，主观题尽量当天用手机「快速打分」或电脑端复核完毕。</li>
+          <li><b>考后 1~2 天</b>：看「阅卷统计」定位后进生和高频错题；导出成绩明细与失分名单。</li>
+          <li><b>考后 2~3 天</b>：用错题重新组卷/基础补救卷进行课堂讲评；给重点学生导出个人错题重测卷。</li>
+          <li><b>考后 5~7 天</b>：「错题重测」并批改；再次统计出错率，锁定仍未掌握的学生进行二次辅导。</li>
+          <li><b>每月/每单元</b>：对比历次平均分、及格率与个人成绩变化，调整下一阶段帮扶名单。</li>
+        </ol>
+        <div class="warn">⚠️ 数据质量提醒：后进生名单和统计结果依赖「考号 + 姓名」准确识别。请确保考生库已导入正确名单；手机拍照阅卷后若发现考号识别不准，可在手机「已提交」列表点击该学生，在结果卡顶部点「✏️ 修改考号」直接改正（输入正确考号或从考生库选择），保存后成绩统计会同步更新。</div>
+      </section>
+
+      <!-- 四、模块速查 -->
+      <section class="card" id="modules">
+        <h2>四、各功能模块速查</h2>
+
+        <h3>1. 扫描识别</h3>
+        <ul>
+          <li>上传试卷图片，支持「框选区域识别（快）」和「整卷自动识别（慢）」两种方式，也可用「截屏识别」粘贴截图或截取屏幕画面。</li>
+          <li>识别后可调整切分区域并重新识别，核对题号、题型、题干、答案后确认入库。OCR 服务未连接时会提示演示模式。</li>
+        </ul>
+
+        <h3>2. 文档导入</h3>
+        <ul>
+          <li>支持 Word（.docx/.doc）、Excel（.xlsx/.xls）、PDF 批量导入，按科目、年级录入。</li>
+          <li>Word/PDF 按大题标题、题号、选项、答案解析切题；Excel 按模板表头填写。导入先生成可编辑草稿，核对后点「确认入库」才写入题库。</li>
+        </ul>
+
+        <h3>3. 题库搜题</h3>
+        <ul>
+          <li>按关键词、题型、学科、年级、难度、课号、入库日期筛选；支持相似度检索和相似题推荐。</li>
+          <li>可编辑题干、答案、解析、配图，把选中题目加入已有试卷或新建试卷，可查找并去除重复题，可批量设置课号、合并试题。</li>
+        </ul>
+
+        <h3>4. 智能组卷</h3>
+        <ul>
+          <li><b>自动组卷</b>：设置试卷标题、学科、年级、课号、时长、目标总分，配置各大题题型/题量/每题分值后一键组卷。</li>
+          <li><b>自定义组卷</b>：从题库按条件查询、勾选题目、调整顺序/分值/题型后生成试卷。</li>
+          <li>已组试卷可按文件夹、学科、年级、类型筛选；进入试卷可预览、打印/另存 PDF、导出 Word、导出题号对照表、导出备份。</li>
+        </ul>
+
+        <h3>5. 答题卡管理</h3>
+        <ul>
+          <li><b>自动生成</b>：在试卷详情页按试卷题目生成答题卡（含四角定位块、考号涂卡区、客观题涂点、主观题答题框）。</li>
+          <li><b>自定义答题卡</b>：点「新建自定义答题卡」，设置标题、页数、各大题题型、题量、每题分值、选项大小；生成后可在列表点「编辑」修改配置，已有标准答案会尽量保留。</li>
+          <li><b>设置答案</b>：点「设置答案」核对或录入标准答案，支持批量录入，也可一键恢复题库答案。</li>
+          <li><b>打印与使用</b>：支持预览、打印、下载 PDF。多页答题卡请逐页打印；答题卡上的四角黑色定位块必须完整清晰，不能折叠遮挡。</li>
+          <li>点「去阅卷」可直接带当前答题卡跳转到扫描阅卷。</li>
+        </ul>
+
+        <h3>6. 扫描阅卷（电脑端）</h3>
+        <ul>
+          <li>选择已生成答题卡的试卷，设置阅卷模式（全部 OCR / 快速截图），上传扫描件或照片；支持多选批量上传。</li>
+          <li>系统自动识别考号/姓名/班级并判客观题；多页答题卡按提示继续扫描下一页，全部页收齐后换下一位学生；单页答题卡每张自动新建记录。</li>
+          <li>主观题需人工复核给分；可对记录修改考生信息、调整分数、确认成绩；支持导出/统计。</li>
+          <li>「手机拍照录入」可弹出二维码，用手机扫码打开拍照页，结果实时回显。</li>
+        </ul>
+
+        <h3>7. 手机端：拍照阅卷 / 快速打分 / 数据观察 / 拍照传卷</h3>
+        <ul>
+          <li><b>拍照阅卷</b>：选择试卷（只显示已生成答题卡的试卷），按提示拍摄答题卡。系统会显示当前答题卡是单页还是多页：单页每拍一张自动新建一条记录（自动换下一位学生）；多页每收完一页提示继续拍该生下一页，收齐后提示换下一位学生。识别期间多页会锁住按钮，避免连拍误合并。</li>
+          <li>页面下方「已提交」列表同时显示考号与姓名，点击某位学生可查看结果卡；结果卡顶部点「✏️ 修改考号」可输入正确考号或从考生库选择，保存后立即更新。</li>
+          <li>识别队列里的任务可点「改」先录入/修正考生信息，或点「删」取消/删除；若同一学生多页测试卷需要合并，系统会自动处理。</li>
+          <li><b>快速打分</b>：按试卷、班级、状态（未确认/已确认）、学生搜索筛选，逐题点 0 分、半分、满分或 ±0.5 微调，也可直接输入分数，点「保存并下一位」连续批改主观题；支持跳到指定学生或下一位未确认。</li>
+          <li><b>数据观察</b>：只显示已生成答题卡的考试场次；可按班级筛选、按分值↑↓或姓名排序，查看平均分/最高分/满分、成绩分布柱状图（可左右滑动）与成绩明细。</li>
+          <li><b>拍照传卷</b>：手机拍试卷上传，之后在电脑端「扫描识别」中继续识别切题。</li>
+        </ul>
+
+        <h3>8. 阅卷统计</h3>
+        <ul>
+          <li>按「试卷 + 班级 + 阅卷日期」查看本场考试统计；包含参考人数、平均分、最高分、最低分、及格率/优秀率等指标。</li>
+          <li><b>分数段人数分布</b>、<b>各班平均分对比</b>、<b>成绩走势</b>、<b>成绩阶梯图</b>（等级线可调）。</li>
+          <li><b>班级成绩汇总</b>、<b>成绩明细</b>（可导出、可打开答卷详情逐题查看学生作答与截图）。</li>
+          <li><b>错题统计</b>：按出错率降序，展开看失分学生与作答，点题号看题干/解析并可隐藏答案，勾选错题可「错题重新组卷」。</li>
+        </ul>
+
+        <h3>9. 考生管理</h3>
+        <ul>
+          <li>维护考生考号、姓名、班级、年级、性别；支持 Excel 导入（可下载模板），可新增/编辑/删除/批量删除。</li>
+          <li>按班级、试卷、考号/姓名筛选，按成绩、错题数排序；显示参加试卷、成绩与错题号，点错题号可跳转题目预览并前后翻题。</li>
+          <li>支持「导出成绩汇总表」（Excel）和「导出错题重测卷 (Word)」（按考生分组、不含答案）；可清理失效试卷关联记录。</li>
+        </ul>
+
+        <h3>10. 题型管理</h3>
+        <ul>
+          <li>维护系统题型（填空、判断、选择、解答、实验、作图、计算及其他）及显示顺序，供题库、组卷、答题卡与统计统一使用。</li>
+        </ul>
+      </section>
+
+      <!-- 五、FAQ -->
+      <section class="card" id="faq">
+        <h2>五、常见问题</h2>
+
+        <div class="faq-q">1. 为什么手机拍照阅卷 / 阅卷统计的试卷下拉里没有我要的试卷？</div>
+        <p class="faq-a">这些页面的下拉只显示<b>已生成答题卡</b>的试卷。请先到「答题卡管理」为该试卷生成答题卡（或新建自定义答题卡并关联该试卷）；若试卷是自定义答题卡创建的，请直接用对应答题卡进入阅卷。</p>
+
+        <div class="faq-q">2. 考号或姓名识别不准怎么办？会影响统计吗？</div>
+        <p class="faq-a">会影响按人统计和错题重测导出，所以请及时修正：手机端在「已提交」列表点击该学生 → 结果卡顶部「✏️ 修改考号」，输入正确考号（4~8 位数字）保存，若匹配考生库会自动带出姓名和班级；电脑端阅卷记录也支持修改考生信息。请提前在「考生管理」导入完整名单。</p>
+
+        <div class="faq-q">3. 为什么下一张答题卡被合并到了上一位学生？</div>
+        <p class="faq-a">系统已按答题卡页数控制：单页答题卡每扫一张自动新建记录；多页答题卡按提示逐页续扫，收齐后自动换下一位学生。请按页面提示操作，多页答题卡在识别本页时稍等提示再拍下一页；如仍有异常，可在「已提交」列表查看记录并修正/删除。</p>
+
+        <div class="faq-q">4. 多页答题卡怎么打印和扫描？</div>
+        <p class="faq-a">在「答题卡管理」预览/打印时按页分别打印；扫描时第一页拍完等待提示，再拍下一页，系统会自动合并到同一记录，并在页收齐后提示换下一位学生。电脑端多选上传时也按选择顺序逐页识别。</p>
+
+        <div class="faq-q">5. 主观题分数怎么给？怎么确认？</div>
+        <p class="faq-a">客观题自动判分；主观题识别后为“待人工”或按默认分给出，需教师在电脑端「扫描阅卷」的结果区或手机「快速打分」里逐题给分并保存/确认。确认后统计才会反映最终成绩。</p>
+
+        <div class="faq-q">6. 错题重新组卷和错题重测卷有什么区别？</div>
+        <p class="faq-a"><b>错题重新组卷</b>在「阅卷统计 → 错题统计」里，勾选高频错题生成一份新的「错题重练」试卷，适合全班/分层集中讲评练习；<b>错题重测卷</b>在「考生管理」里按学生导出 Word，每名学生一份只含本人错题的卷子，适合后进生个性化重测。</p>
+
+        <div class="faq-q">7. 答题卡扫描识别不出来 / 阅卷失败？</div>
+        <p class="faq-a">请检查：答题卡四角黑色定位块是否完整、纸张是否平整、照片是否反光或倾斜、是否用了对应试卷的答题卡、是否拍到了整页（不要裁掉定位块）。手机拍答题卡时按绿色线框对齐四角。</p>
+
+        <div class="faq-q">8. 手机连不上系统 / 上传失败？</div>
+        <p class="faq-a">确认手机与电脑在同一 WiFi；使用电脑局域网地址访问；百度等浏览器请关闭「云加速 / 极速模式」或改用系统自带浏览器；页面顶部出现连不上服务器提示时按提示处理。</p>
+
+        <div class="faq-q">9. 统计里的“待确认”影响后进生筛选吗？</div>
+        <p class="faq-a">有主观题时请先完成主观题打分确认，避免总分偏低或不准。手机「快速打分」可筛「未确认」，点「跳到下一位未确认」快速补完。</p>
+      </section>
+
+      <!-- 六、清单 -->
+      <section class="card" id="checklist">
+        <h2>六、每次考后提分行动清单（可打印勾选）</h2>
+        <ul class="checklist">
+          <li>考后 1 天内完成扫描阅卷与主观题确认（手机快速打分补完未确认）。</li>
+          <li>在「阅卷统计」选择本场考试+班级，查看分数段、及格率、低分人数与班级均分。</li>
+          <li>用「成绩阶梯图」设置低分线/及格线，确定后进生与临界生名单。</li>
+          <li>导出「成绩明细」留档；在「考生管理」筛出低分且错题多的重点学生。</li>
+          <li>打开「错题统计」，按出错率排序，展开失分名单，判断共性错因与个别错因。</li>
+          <li>勾选高频错题「错题重新组卷」或组「基础补救卷」，打印并讲评。</li>
+          <li>在「考生管理」勾选后进生，导出「错题重测卷 (Word)」，按人发放限时重测。</li>
+          <li>对重测结果进行批改/再次扫描，对比出错率与成绩变化；仍错的进入第二轮个别辅导。</li>
+          <li>更新后进生跟踪记录（错题号、错因、重测结果、下一步目标）。</li>
+          <li>表扬进步明显的学生，与家长同步学生的小目标与达成情况。</li>
+        </ul>
+        <div class="ok">持续执行 3~5 个考试周期，后进生的错题会明显减少，班级平均分、及格率也会稳步提升。</div>
+      </section>
+
+      <div class="footer">试卷智能扫描识别系统 · 使用帮助与提分指南</div>
+    </main>
+  </div>
+</body>
+</html>
