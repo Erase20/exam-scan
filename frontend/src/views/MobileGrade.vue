@@ -483,6 +483,7 @@ async function refreshTasks() {
 function startTaskPolling() {
   if (taskTimer) return
   taskTimer = setInterval(async () => {
+    if (document.hidden) return
     try {
       const cur = await refreshTasks()
       if (!cur.some(t => t.status === 'PENDING' || t.status === 'PROCESSING')) {
@@ -595,7 +596,7 @@ onMounted(async () => {
   // 刷新/重进页面也要看到仍在队列里的答题卡
   await refreshTasks().catch(() => [])
   if (tasks.value.some(t => t.status === 'PENDING' || t.status === 'PROCESSING')) startTaskPolling()
-  pollTimer = setInterval(loadRecords, 3000)   // 实时刷新已提交记录
+  pollTimer = setInterval(() => { if (!document.hidden) loadRecords() }, 3000)   // 实时刷新已提交记录（页面不可见时暂停）
 })
 
 onBeforeUnmount(() => {

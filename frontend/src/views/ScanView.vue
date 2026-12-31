@@ -875,7 +875,7 @@ function onGlobalPaste(e) {
 
 onMounted(() => {
   loadDocs()
-  docsTimer = setInterval(loadDocs, 5000)   // 手机拍照上传后，电脑端自动出现
+  docsTimer = setInterval(() => { if (!document.hidden) loadDocs() }, 5000)   // 手机拍照上传后，电脑端自动出现
   http.get('/scan/health').then(d => ocrOk.value = d.ocrAvailable).catch(() => {})
   window.addEventListener('paste', onGlobalPaste)
 })

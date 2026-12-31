@@ -3,10 +3,10 @@
 # 首次使用请先执行 db/schema-mysql.sql 建库建表
 spring:
   datasource:
-    url: jdbc:mysql://127.0.0.1:3306/exam_scan?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false
+    url: jdbc:mysql://127.0.0.1:3306/exam_scan?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&useSSL=false&cachePrepStmts=true&prepStmtCacheSize=250&prepStmtCacheSqlLimit=2048&rewriteBatchedStatements=true
     driver-class-name: com.mysql.cj.jdbc.Driver
-    username: root
-    password: 123456
+    username: ${SPRING_DATASOURCE_USERNAME:exam_scan}
+    password: ${SPRING_DATASOURCE_PASSWORD:}
     hikari:
       maximum-pool-size: 20
       minimum-idle: 5
@@ -14,3 +14,8 @@ spring:
   sql:
     init:
       mode: never
+
+# 生产环境关闭每条 SQL 的控制台输出，避免日志 I/O 拖慢接口
+mybatis-plus:
+  configuration:
+    log-impl: org.apache.ibatis.logging.nologging.NoLoggingImpl

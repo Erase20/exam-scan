@@ -584,6 +584,31 @@ public class GradingService {
         return pages;
     }
 
+    /** 一次性扫描存储目录，建立 gradeId -> 已保存页码列表（供列表接口避免逐条扫目录） */
+    private Map<Long, List<Integer>> scannedPagesBatch() {
+        Map<Long, List<Integer>> map = new HashMap<>();
+        try {
+            Path dir = Paths.get(storageRoot, "grade");
+            if (!Files.isDirectory(dir)) return map;
+            try (var stream = Files.list(dir)) {
+                stream.map(p -> p.getFileName().toString())
+                        .filter(n -> n.endsWith(".jpg") && n.contains("-p"))
+                        .forEach(n -> {
+                            int idx = n.lastIndexOf("-p");
+                            String idPart = n.substring(0, idx);
+                            String mid = n.substring(idx + 2, n.length() - 4);
+                            if (!idPart.matches("\\d+") || !mid.matches("\\d+")) return;
+                            map.computeIfAbsent(Long.parseLong(idPart), k -> new ArrayList<>())
+                                    .add(Integer.parseInt(mid));
+                        });
+            }
+            map.values().forEach(Collections::sort);
+        } catch (Exception e) {
+            log.warn("批量读取答题卡页码失败: {}", e.getMessage());
+        }
+        return map;
+    }
+
     /** 合并后续页时，返回该生尚未扫描的最小页码；全部扫完时返回 pageCount-1 */
     private int nextUnscannedPage(Long gradeId, int pageCount) {
         Set<Integer> scanned = new HashSet<>(scannedPageIndices(gradeId));
@@ -595,12 +620,17 @@ public class GradingService {
 
     /** 已保存的各页信息（含每页各大题得分） */
     private List<Map<String, Object>> pageInfos(GradeSheet gs, List<Map<String, Object>> details) {
+        return pageInfosFromIndices(gs.getId(), scannedPageIndices(gs.getId()), details);
+    }
+
+    private List<Map<String, Object>> pageInfosFromIndices(Long gradeId, List<Integer> indices,
+                                                           List<Map<String, Object>> details) {
         List<Map<String, Object>> out = new ArrayList<>();
-        for (int p : scannedPageIndices(gs.getId())) {
+        for (int p : indices) {
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("pageIndex", p);
-            m.put("image", "/api/grading/" + gs.getId() + "/page/" + p + "/thumb");
-            m.put("normImage", "/api/grading/" + gs.getId() + "/page/" + p + "/norm");
+            m.put("image", "/api/grading/" + gradeId + "/page/" + p + "/thumb");
+            m.put("normImage", "/api/grading/" + gradeId + "/page/" + p + "/norm");
             m.put("sectionScores", sectionScoresOf(details, p));
             out.add(m);
         }
@@ -905,10 +935,21 @@ public class GradingService {
         if (paperId != null) {
             w.eq(GradeSheet::getPaperId, paperId);
         }
+        // 列表不需要逐题明细（detailJson 体积占比最大），仅取列表字段
+        w.select(GradeSheet::getId, GradeSheet::getSheetId, GradeSheet::getPaperId,
+                GradeSheet::getStudentNo, GradeSheet::getClassName, GradeSheet::getStudentName,
+                GradeSheet::getImagePath, GradeSheet::getObjectiveScore, GradeSheet::getSubjectiveScore,
+                GradeSheet::getTotalScore, GradeSheet::getFullScore, GradeSheet::getStatus,
+                GradeSheet::getMode, GradeSheet::getCreateTime, GradeSheet::getDeleted);
         w.orderByDesc(GradeSheet::getId);
         List<GradeSheet> list = gradeSheetMapper.selectList(w);
+        if (list.isEmpty()) {
+            return list;
+        }
+        Map<Long, List<Integer>> pageMap = scannedPagesBatch();
         for (GradeSheet gs : list) {
-            List<Map<String, Object>> pages = pageInfos(gs, List.of());
+            List<Integer> idx = pageMap.getOrDefault(gs.getId(), List.of());
+            List<Map<String, Object>> pages = pageInfosFromIndices(gs.getId(), idx, List.of());
             gs.setPages(pages);
             gs.setPageCount(Math.max(1, pages.size()));
         }

@@ -1148,7 +1148,7 @@ function startMobilePoll() {
   renderQr()
   seenIds = null
   mobileCount.value = 0
-  mobileTimer = setInterval(mobilePoll, 3000)
+  mobileTimer = setInterval(() => { if (!document.hidden) mobilePoll() }, 3000)
   mobilePoll()
 }
 
@@ -1485,7 +1485,7 @@ onMounted(async () => {
   window.addEventListener('scroll', repositionHint, true)   // 捕获所有滚动容器，提示条跟随焦点行
   window.addEventListener('resize', repositionHint)
   // 阅卷记录常驻自动刷新：手机拍照提交后，即使二维码弹窗已关闭也能看到新记录
-  recTimer = setInterval(() => { if (!mobileDlg.value) loadRecords() }, 5000)
+  recTimer = setInterval(() => { if (!mobileDlg.value && !document.hidden) loadRecords() }, 5000)
 })
 
 onBeforeUnmount(() => {

@@ -86,10 +86,13 @@ public class StudentService {
         if (students.isEmpty()) {
             return List.of();
         }
-        // 该批考号的所有阅卷记录（未删除），按考号分组
+        // 该批考号的所有阅卷记录（未删除），按考号分组；仅取列表所需字段
         List<String> nos = students.stream().map(Student::getStudentNo).distinct().toList();
         List<GradeSheet> sheets = gradeSheetMapper.selectList(new LambdaQueryWrapper<GradeSheet>()
                 .in(GradeSheet::getStudentNo, nos)
+                .eq(paperId != null, GradeSheet::getPaperId, paperId)
+                .select(GradeSheet::getId, GradeSheet::getPaperId, GradeSheet::getStudentNo,
+                        GradeSheet::getTotalScore, GradeSheet::getFullScore, GradeSheet::getDetailJson)
                 .orderByAsc(GradeSheet::getId));
         // 涉及试卷的标题与卷内题号映射
         Set<Long> paperIds = new LinkedHashSet<>();
@@ -99,14 +102,16 @@ public class StudentService {
             }
         }
         Map<Long, Paper> paperMap = new HashMap<>();
-        for (Long pid : paperIds) {
-            Paper p = paperMapper.selectById(pid);
-            if (p != null) {
-                paperMap.put(pid, p);
+        if (!paperIds.isEmpty()) {
+            for (Paper p : paperMapper.selectList(new LambdaQueryWrapper<Paper>()
+                    .in(Paper::getId, paperIds)
+                    .select(Paper::getId, Paper::getTitle))) {
+                paperMap.put(p.getId(), p);
             }
         }
         List<Map<String, Object>> out = new ArrayList<>();
         Map<String, List<GradeSheet>> byNo = new LinkedHashMap<>();
+        Map<Long, PaperItemIndex> itemIndexCache = new HashMap<>();
         for (GradeSheet gs : sheets) {
             if (gs.getStudentNo() != null) {
                 byNo.computeIfAbsent(gs.getStudentNo(), k -> new ArrayList<>()).add(gs);
@@ -138,7 +143,7 @@ public class StudentService {
                 e.put("gradeId", gs.getId());
                 e.put("totalScore", gs.getTotalScore());
                 e.put("fullScore", gs.getFullScore());
-                e.put("wrongQnos", wrongQnos(gs, paperMap));
+                e.put("wrongQnos", wrongQnos(gs, itemIndexCache));
                 exams.add(e);
             }
             m.put("exams", exams);
@@ -221,16 +226,19 @@ public class StudentService {
         return gradeSheetMapper.delete(w);
     }
 
-    /** 一条阅卷记录的错题列表：卷内题号 + 题目ID（供前端直接预览题目） */
-    private List<Map<String, Object>> wrongQnos(GradeSheet gs, Map<Long, Paper> paperMap) {
-        if (gs.getDetailJson() == null || gs.getDetailJson().isBlank() || gs.getPaperId() == null) {
-            return List.of();
+    /** 单张试卷的题号映射缓存，避免每条阅卷记录重复查 paper_item */
+    private static final class PaperItemIndex {
+        final Map<Long, String> noByItem = new HashMap<>();
+        final Map<Long, PaperItem> itemById = new HashMap<>();
+    }
+
+    private PaperItemIndex loadItemIndex(Long paperId) {
+        PaperItemIndex idx = new PaperItemIndex();
+        if (paperId == null) {
+            return idx;
         }
-        // paper_item 题号映射（大题内序号）与大题信息
-        Map<Long, String> itemNo = new HashMap<>();
-        Map<Long, PaperItem> itemMap = new HashMap<>();
         List<PaperItem> items = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
-                .eq(PaperItem::getPaperId, gs.getPaperId())
+                .eq(PaperItem::getPaperId, paperId)
                 .orderByAsc(PaperItem::getSectionNo)
                 .orderByAsc(PaperItem::getSortNo));
         int prevSec = -1;
@@ -240,10 +248,21 @@ public class StudentService {
                 prevSec = it.getSectionNo();
                 no = 1;
             }
-            itemNo.put(it.getId(), String.valueOf(no));
-            itemMap.put(it.getId(), it);
+            idx.noByItem.put(it.getId(), String.valueOf(no));
+            idx.itemById.put(it.getId(), it);
             no++;
         }
+        return idx;
+    }
+
+    /** 一条阅卷记录的错题列表：卷内题号 + 题目ID（供前端直接预览题目） */
+    private List<Map<String, Object>> wrongQnos(GradeSheet gs, Map<Long, PaperItemIndex> itemIndexCache) {
+        if (gs.getDetailJson() == null || gs.getDetailJson().isBlank() || gs.getPaperId() == null) {
+            return List.of();
+        }
+        PaperItemIndex idx = itemIndexCache.computeIfAbsent(gs.getPaperId(), this::loadItemIndex);
+        Map<Long, String> itemNo = idx.noByItem;
+        Map<Long, PaperItem> itemMap = idx.itemById;
         List<Map<String, Object>> wrong = new ArrayList<>();
         try {
             List<Map<String, Object>> details = json.readValue(gs.getDetailJson(),
