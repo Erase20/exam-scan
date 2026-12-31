@@ -400,7 +400,7 @@
     </div>
 
     <!-- 原图对错标记：校正整图上叠加每题判定（对=绿勾，错/空/部分分=红框，待判=橙框） -->
-    <el-dialog v-model="markVisible" width="86%" top="2vh" :title="markData ? `答题卡原图：${markData.name}` : '答题卡原图'">
+    <el-dialog v-model="markVisible" width="92%" top="2vh" :title="markData ? `答题卡原图：${markData.name}` : '答题卡原图'">
       <div v-loading="markLoading" class="mark-wrap">
         <template v-if="markData">
           <div class="mark-student-nav">
@@ -469,23 +469,6 @@
                     <el-button link type="primary" size="small" @click="markSelectedItemId = null">收起</el-button>
                   </div>
                 </div>
-                <div class="mark-qpanel-label">
-                  答题卡区域切分放大图 <span class="mark-qpanel-tip">点击图片可全屏缩放</span>
-                </div>
-                <el-image :key="`${markData.gradeId}-${markSelected.paperItemId}`" :src="markSelected.cropUrl"
-                          class="mark-qcrop" fit="contain" :preview-src-list="[markSelected.cropUrl]"
-                          preview-teleported hide-on-click-modal loading="eager">
-                  <template #error>
-                    <div class="mark-qcrop-err">该区域暂无切图，请查看左侧原图</div>
-                  </template>
-                </el-image>
-                <div class="mark-qpanel-label">学生答案</div>
-                <div class="mark-stu-ans" :class="{ 'is-empty': markSelected.stuEmpty, 'is-long': markSelected.stuLong }">
-                  {{ markSelected.stuText }}<span v-if="markSelected.stuSub" class="mark-stu-ans-sub">{{ markSelected.stuSub }}</span>
-                </div>
-                <div v-if="markSelected.fillsText" class="mark-qpanel-extra">
-                  涂点识别：{{ markSelected.fillsText }}
-                </div>
                 <div class="mark-qpanel-label">原题题干</div>
                 <div v-if="markSelected.stem" class="mark-stem-text">{{ markSelected.stem }}</div>
                 <div v-else-if="markQuestionLoading" class="mark-qpanel-empty">题干加载中…</div>
@@ -508,16 +491,42 @@
                     </span>
                   </div>
                 </div>
-                <div class="mark-qpanel-label">参考答案</div>
-                <div class="mark-ref-ans">{{ markSelected.refText }}</div>
-                <template v-if="markSelected.analysis">
-                  <div class="mark-qpanel-label">解析</div>
-                  <div class="mark-stem-text mark-analysis">{{ markSelected.analysis }}</div>
+                <div class="mark-qpanel-label">
+                  学生作答切图 <span class="mark-qpanel-tip">点击图片可全屏缩放</span>
+                </div>
+                <el-image :key="`${markData.gradeId}-${markSelected.paperItemId}`" :src="markSelected.cropUrl"
+                          class="mark-qcrop" fit="contain" :preview-src-list="[markSelected.cropUrl]"
+                          preview-teleported hide-on-click-modal loading="eager">
+                  <template #error>
+                    <div class="mark-qcrop-err">该区域暂无切图，请查看左侧原图</div>
+                  </template>
+                </el-image>
+                <div class="mark-qpanel-label">学生答案</div>
+                <div class="mark-stu-ans" :class="{ 'is-empty': markSelected.stuEmpty, 'is-long': markSelected.stuLong }">
+                  {{ markSelected.stuText }}<span v-if="markSelected.stuSub" class="mark-stu-ans-sub">{{ markSelected.stuSub }}</span>
+                </div>
+                <div v-if="markSelected.fillsText" class="mark-qpanel-extra">
+                  涂点识别：{{ markSelected.fillsText }}
+                </div>
+                <div class="mark-ref-head">
+                  <span class="mark-qpanel-label">参考答案</span>
+                  <el-button class="mark-ref-btn" :type="markRefOpen ? 'info' : 'success'" plain
+                             @click="toggleMarkRef">
+                    {{ markRefOpen ? '隐藏参考答案' : '显示参考答案' }}
+                  </el-button>
+                  <span class="mark-qpanel-tip">默认隐藏，便于课堂先让学生思考</span>
+                </div>
+                <template v-if="markRefOpen">
+                  <div class="mark-ref-ans">{{ markSelected.refText }}</div>
+                  <template v-if="markSelected.analysis">
+                    <div class="mark-qpanel-label">解析</div>
+                    <div class="mark-stem-text mark-analysis">{{ markSelected.analysis }}</div>
+                  </template>
                 </template>
               </div>
               <div v-else class="mark-qpanel mark-qpanel-hint">
                 <div class="mark-qpanel-hint-title">点击左侧答题卡上的题目区域</div>
-                <div class="mark-qpanel-hint-sub">在右侧查看该区域的切分放大图、学生答案、原题题干选项及参考答案</div>
+                <div class="mark-qpanel-hint-sub">在右侧查看原题题干选项、学生作答切图与参考答案（默认隐藏）</div>
               </div>
               <div v-if="markSections.length" class="mark-sections">
                 <div class="mark-sections-title">第 {{ markData.pageIdx + 1 }} 页各大题得分</div>
@@ -850,10 +859,14 @@ function switchMarkPage(delta) {
 
 // ---------- 点击原图题目区域：右侧展示切分放大图、学生答案、题干选项与参考答案 ----------
 const markSelectedItemId = ref(null)
+const markRefOpen = ref(false)        // 参考答案默认隐藏，点击按钮才展示
 const markSideRef = ref(null)
-watch(markSelectedItemId, () => nextTick(() => {
-  if (markSideRef.value) markSideRef.value.scrollTop = 0
-}))
+watch(markSelectedItemId, () => {
+  markRefOpen.value = false
+  nextTick(() => {
+    if (markSideRef.value) markSideRef.value.scrollTop = 0
+  })
+})
 const markQuestionMap = ref({})       // 当前考试：paperItemId -> 题库题干/选项/答案/解析
 const markQuestionLoading = ref(false)
 const markQuestionCache = new Map()   // paperId -> map，避免切学生/重开弹窗重复请求
@@ -909,6 +922,16 @@ function answerHasOption(ans, key) {
   const s = String(ans || '').toUpperCase().replace(/[^A-Z0-9]/g, '')
   const k = String(key || '').toUpperCase().replace(/[^A-Z0-9]/g, '')
   return !!k && s.includes(k)
+}
+function toggleMarkRef() {
+  markRefOpen.value = !markRefOpen.value
+  if (markRefOpen.value) {
+    // 展开后把参考答案滚动到可见位置，课堂投屏时无需再手动下拉
+    nextTick(() => {
+      const el = markSideRef.value?.querySelector('.mark-ref-ans')
+      if (el) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
+    })
+  }
 }
 function selectMarkRegion(m) {
   if (!m) return
@@ -1100,6 +1123,7 @@ async function openMarkById(gradeId, pageIndex = 0, label = '', opts = {}) {
       totalScore: d.grade?.totalScore,
     }
     markSelectedItemId.value = selId
+    markRefOpen.value = false
     markData.value = {
       gradeId,
       normImage: markNormImage({ pages, gradeId }, pageIdx),
@@ -1977,75 +2001,85 @@ onBeforeUnmount(() => {
 .mark-section-total { margin-top: 4px; border-bottom: none; font-weight: 600; }
 .mark-section-total b { color: #67C23A; }
 
-/* 原图弹窗右侧：区域切图 + 学生答案 + 题干选项 + 参考答案 */
+/* 原图弹窗右侧：题干选项 + 学生作答切图/答案 + 参考答案（默认隐藏），课堂投屏放大展示 */
 .mark-side {
-  flex: 0 0 480px; max-width: 48%; max-height: 72vh; overflow-y: auto;
-  display: flex; flex-direction: column; gap: 10px; padding-right: 2px;
+  flex: 0 0 600px; max-width: 52%; max-height: 72vh; overflow-y: auto;
+  display: flex; flex-direction: column; gap: 12px; padding-right: 4px;
 }
 .mark-side .mark-sections { min-width: 0; flex: none; }
-.mark-qpanel { background: #fff; border: 1px solid #d9ecff; border-radius: 6px; padding: 10px 12px; }
+.mark-qpanel { background: #fff; border: 1px solid #d9ecff; border-radius: 6px; padding: 14px 16px; }
+.mark-qpanel :deep(.el-tag) { font-size: 14px; height: 28px; padding: 0 10px; }
 .mark-qpanel-head {
   display: flex; justify-content: space-between; align-items: center;
-  gap: 8px; flex-wrap: wrap; margin-bottom: 8px;
+  gap: 10px; flex-wrap: wrap; margin-bottom: 10px;
 }
-.mark-qpanel-title { display: flex; align-items: center; gap: 6px; font-size: 14px; color: #303133; }
-.mark-qpanel-sub { font-size: 12px; color: #909399; }
-.mark-qpanel-score { display: flex; align-items: center; gap: 6px; font-size: 13px; color: #303133; }
+.mark-qpanel-title { display: flex; align-items: center; gap: 8px; font-size: 18px; color: #303133; }
+.mark-qpanel-title b { font-size: 18px; }
+.mark-qpanel-sub { font-size: 14px; color: #909399; }
+.mark-qpanel-score { display: flex; align-items: center; gap: 8px; font-size: 16px; color: #303133; }
 .mark-qpanel-score b { color: #409EFF; }
-.mark-qpanel-label { font-size: 12px; font-weight: 600; color: #909399; margin: 10px 0 4px; }
+.mark-qpanel-score :deep(.el-button) { font-size: 15px; }
+.mark-qpanel-label { font-size: 14px; font-weight: 600; color: #909399; margin: 14px 0 6px; }
 .mark-qpanel-head .mark-qpanel-label, .mark-qpanel-label:first-child { margin-top: 0; }
-.mark-qpanel-tip { font-weight: 400; color: #c0c4cc; margin-left: 4px; }
+.mark-qpanel-tip { font-size: 12px; font-weight: 400; color: #c0c4cc; margin-left: 6px; }
 .mark-qcrop {
   display: block; width: 100%; height: auto; background: #fafafa;
-  border: 1px solid #ebeef5; border-radius: 4px; cursor: zoom-in;
+  border: 1px solid #dcdfe6; border-radius: 6px; cursor: zoom-in;
 }
 .mark-qcrop :deep(.el-image__inner) { display: block; width: 100%; height: auto; }
 .mark-qcrop-err {
   display: flex; align-items: center; justify-content: center;
-  padding: 24px 10px; color: #909399; font-size: 12px; background: #fafafa;
+  padding: 36px 12px; color: #909399; font-size: 15px; background: #fafafa;
 }
 .mark-stu-ans {
-  font-size: 28px; font-weight: 700; color: #409EFF; line-height: 1.4;
+  font-size: 40px; font-weight: 700; color: #409EFF; line-height: 1.35;
   white-space: pre-wrap; word-break: break-word;
-  background: #f5f9ff; border: 1px solid #d9ecff; border-radius: 6px; padding: 8px 10px;
+  background: #f5f9ff; border: 1px solid #d9ecff; border-radius: 6px; padding: 10px 14px;
 }
-.mark-stu-ans.is-long { font-size: 16px; line-height: 1.7; }
-.mark-stu-ans.is-empty { font-size: 13px; font-weight: 400; color: #909399; }
-.mark-stu-ans-sub { font-size: 15px; font-weight: 400; color: #606266; margin-left: 8px; }
-.mark-qpanel-extra { margin-top: 4px; font-size: 12px; color: #909399; word-break: break-all; }
+.mark-stu-ans.is-long { font-size: 21px; line-height: 1.75; }
+.mark-stu-ans.is-empty { font-size: 16px; font-weight: 400; color: #909399; }
+.mark-stu-ans-sub { font-size: 20px; font-weight: 400; color: #606266; margin-left: 10px; }
+.mark-qpanel-extra { margin-top: 6px; font-size: 14px; color: #909399; word-break: break-all; }
 .mark-stem-text {
-  font-size: 14px; line-height: 1.75; color: #303133;
+  font-size: 19px; line-height: 1.8; color: #303133;
   white-space: pre-wrap; word-break: break-word;
 }
-.mark-analysis { color: #606266; }
+.mark-analysis { font-size: 18px; color: #606266; }
 .mark-qpanel-empty {
-  font-size: 12px; color: #909399; background: #f5f7fa;
-  border-radius: 4px; padding: 6px 8px; line-height: 1.6;
+  font-size: 14px; color: #909399; background: #f5f7fa;
+  border-radius: 4px; padding: 8px 10px; line-height: 1.6;
 }
-.mark-options { margin-top: 6px; display: flex; flex-direction: column; gap: 4px; }
+.mark-options { margin-top: 8px; display: flex; flex-direction: column; gap: 6px; }
 .mark-option {
-  display: flex; align-items: flex-start; gap: 6px;
-  padding: 5px 8px; border-radius: 4px; border: 1px solid transparent;
-  font-size: 14px; line-height: 1.6; color: #303133;
+  display: flex; align-items: flex-start; gap: 8px;
+  padding: 8px 10px; border-radius: 6px; border: 1px solid transparent;
+  font-size: 19px; line-height: 1.65; color: #303133;
 }
 .mark-option.is-correct { background: #f0f9eb; border-color: #c2e7b0; }
 .mark-option.is-picked-ok { background: #f0f9eb; border-color: #67C23A; }
 .mark-option.is-picked-wrong { background: #fef0f0; border-color: #fbc4c4; }
-.mark-option-key { flex: none; min-width: 18px; font-weight: 700; color: #409EFF; }
+.mark-option-key { flex: none; min-width: 24px; font-size: 20px; font-weight: 700; color: #409EFF; }
 .mark-option.is-picked-wrong .mark-option-key { color: #F56C6C; }
 .mark-option-content { flex: 1 1 auto; min-width: 0; word-break: break-word; }
 .mark-option-tags { flex: none; display: flex; gap: 4px; flex-wrap: wrap; align-items: center; }
+.mark-ref-head {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  margin-top: 14px; padding-top: 12px; border-top: 1px dashed #ebeef5;
+}
+.mark-ref-head .mark-qpanel-label { margin: 0; font-size: 15px; color: #606266; }
+.mark-ref-btn { font-size: 15px; height: 36px; padding: 0 18px; }
 .mark-ref-ans {
-  font-size: 15px; font-weight: 600; color: #67C23A; line-height: 1.7;
+  margin-top: 8px;
+  font-size: 21px; font-weight: 600; color: #67C23A; line-height: 1.8;
   white-space: pre-wrap; word-break: break-word;
-  background: #f0f9eb; border: 1px solid #e1f3d8; border-radius: 4px; padding: 6px 8px;
+  background: #f0f9eb; border: 1px solid #e1f3d8; border-radius: 6px; padding: 10px 12px;
 }
 .mark-qpanel-hint {
-  text-align: center; padding: 20px 12px; background: #f8fafc;
+  text-align: center; padding: 28px 16px; background: #f8fafc;
   border: 1px dashed #dcdfe6;
 }
-.mark-qpanel-hint-title { font-size: 14px; color: #606266; font-weight: 600; }
-.mark-qpanel-hint-sub { font-size: 12px; color: #909399; margin-top: 6px; line-height: 1.6; }
+.mark-qpanel-hint-title { font-size: 17px; color: #606266; font-weight: 600; }
+.mark-qpanel-hint-sub { font-size: 14px; color: #909399; margin-top: 8px; line-height: 1.6; }
 @media (max-width: 1100px) {
   .mark-body { flex-wrap: wrap; }
   .mark-side { flex: 1 1 100%; max-width: none; max-height: none; }
