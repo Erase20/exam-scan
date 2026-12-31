@@ -474,10 +474,20 @@
                     <el-button link type="primary" size="small" @click="markSelectedItemId = null">收起</el-button>
                   </div>
                 </div>
-                <div class="mark-qpanel-label">原题题干</div>
+                <div class="mark-qpanel-label">
+                  原题{{ markSelected.paperCrop ? '（试卷切图）' : '题干' }}
+                  <span v-if="markSelected.paperCrop" class="mark-qpanel-tip">点击图片可全屏缩放</span>
+                </div>
+                <el-image v-if="markSelected.paperCrop" :key="markSelected.paperCrop" :src="markSelected.paperCrop"
+                          class="mark-paper-crop" fit="contain" :preview-src-list="[markSelected.paperCrop]"
+                          preview-teleported hide-on-click-modal loading="eager">
+                  <template #error>
+                    <div class="mark-qcrop-err">原卷切图加载失败</div>
+                  </template>
+                </el-image>
                 <div v-if="markSelected.stem" class="mark-stem-text">{{ markSelected.stem }}</div>
-                <div v-else-if="markQuestionLoading" class="mark-qpanel-empty">题干加载中…</div>
-                <div v-else class="mark-qpanel-empty">
+                <div v-else-if="markQuestionLoading && !markSelected.paperCrop" class="mark-qpanel-empty">题干加载中…</div>
+                <div v-else-if="!markSelected.paperCrop" class="mark-qpanel-empty">
                   该题未关联题库，暂无题干{{ markSelected.options.length ? '' : '与选项' }}
                 </div>
                 <div v-if="markSelected.options.length" class="mark-options">
@@ -1002,6 +1012,7 @@ async function loadMarkQuestions(pid) {
       optionOrder: it.optionOrder || null,
       answer: q?.answer || '',
       analysis: String(q?.analysis || '').trim(),
+      paperCrop: row?.paperCrop || '',
     }
   }
   markQuestionCache.set(key, map)
@@ -1049,6 +1060,7 @@ const markSelected = computed(() => {
     cropUrl: detail?.cellCrop || `/api/grading/${d.gradeId}/cell/${sid}`,
     options,
     stem: q?.stem || '',
+    paperCrop: q?.paperCrop || '',
     analysis: q?.analysis || '',
     refRaw: rawRef,
     refText,
@@ -2071,6 +2083,11 @@ onBeforeUnmount(() => {
   border: 1px solid #dcdfe6; border-radius: 6px; cursor: zoom-in;
 }
 .mark-qcrop :deep(.el-image__inner) { display: block; width: 100%; height: auto; }
+.mark-paper-crop {
+  display: block; width: 100%; height: auto; background: #fafafa;
+  border: 1px solid #dcdfe6; border-radius: 6px; cursor: zoom-in; margin-bottom: 8px;
+}
+.mark-paper-crop :deep(.el-image__inner) { display: block; width: 100%; height: auto; }
 .mark-qcrop-err {
   display: flex; align-items: center; justify-content: center;
   padding: 36px 12px; color: #909399; font-size: 15px; background: #fafafa;

@@ -65,7 +65,7 @@
 
     <!-- 新建/编辑自定义答题卡 -->
     <el-dialog v-model="customDlg" :title="customEditingId ? '编辑自定义答题卡' : '新建自定义答题卡'"
-               width="1020px" append-to-body :close-on-click-modal="false">
+               width="1020px" append-to-body :close-on-click-modal="false" @closed="onCustomDlgClosed">
       <div class="custom-form">
         <el-form label-width="96px" @submit.prevent>
           <el-form-item label="答题卡标题">
@@ -85,12 +85,62 @@
         </el-form>
 
         <div class="sec-head">
+          <span class="sec-title">原卷试卷图片（可选）</span>
+          <span class="custom-hint">导入原试卷图片后在图上拖动框选区域，每个区域对应一个大题；保存的切图会在阅卷「答题卡原图」分析时作为原题显示</span>
+          <el-upload class="paper-upload" :show-file-list="false" :auto-upload="false" accept="image/*" multiple
+                     :on-change="onPaperFileChange">
+            <el-button size="small" type="primary" :loading="uploadingPaper">＋ 导入试卷图片</el-button>
+          </el-upload>
+        </div>
+        <div v-if="paperImages.length" class="paper-editor">
+          <div class="paper-tabs">
+            <div v-for="(im, idx) in paperImages" :key="im.token" class="paper-tab"
+                 :class="{ active: curPaperToken === im.token }" @click="curPaperToken = im.token">
+              <img :src="im.url" alt="原卷页" draggable="false" />
+              <span>第 {{ idx + 1 }} 张</span>
+              <el-button link type="danger" size="small" title="移除这张图片" @click.stop="removePaperImage(im.token)">
+                ×
+              </el-button>
+            </div>
+            <span class="custom-hint paper-tab-tip">
+              在图片空白处按住鼠标左键拖动可框选新区域；点击已有框可选中对应大题，再到下方设置题型、小题数与分值
+            </span>
+          </div>
+          <div v-if="curPaper" class="region-stage-wrap">
+            <div ref="regionStageRef" class="region-stage" :class="{ 'is-drawing': drawing.active }"
+                 @mousedown="onRegionMouseDown" @dragstart.prevent>
+              <img :src="curPaper.url" class="region-img" alt="原卷试卷" draggable="false" />
+              <div v-for="r in curRegions" :key="'rg' + r.idx" class="region-box"
+                   :class="{ active: activeSecIdx === r.idx }"
+                   :style="regionStyle(r.sec.paperRegion)" @mousedown.stop="onRegionBoxMouseDown($event, r.idx)">
+                <span class="region-label">
+                  {{ r.idx + 1 }}. {{ Q_TYPE_LABELS[r.sec.qType] || r.sec.qType || '未选题型' }}
+                  {{ r.sec.count }}题×{{ r.sec.score }}分
+                </span>
+              </div>
+              <div v-if="drawing.active" class="region-box region-draft" :style="regionStyle(drawing)" />
+            </div>
+          </div>
+          <div class="region-tip">
+            <template v-if="reboxIndex != null">
+              <b class="region-rebox-tip">正在为第 {{ reboxIndex + 1 }} 个大题
+                {{ hasRegion(reboxIndex) ? '重新框选' : '框选' }}原卷区域：在当前图片上拖动鼠标框出范围</b>
+              <el-button link type="primary" size="small" @click="cancelRebox">取消</el-button>
+            </template>
+            <template v-else>
+              拖动框选新区域会自动在下方新增大题；可先在下方“大题设置”添加大题，再点“框选原卷区域”为其指定切图。
+            </template>
+          </div>
+        </div>
+
+        <div class="sec-head">
           <span class="sec-title">大题设置</span>
           <span class="custom-hint">大题类型来自题型字典；样式默认，也可自定义大小</span>
           <el-button size="small" type="primary" style="margin-left:auto" @click="addCustomSection">＋ 添加大题</el-button>
         </div>
-        <el-empty v-if="!customForm.sections.length" description="暂无大题，请点击“添加大题”" :image-size="60" />
-        <div v-for="(sec, idx) in customForm.sections" :key="idx" class="sec-card">
+        <el-empty v-if="!customForm.sections.length" description="暂无大题，请点击“添加大题”或在原卷图片上框选区域" :image-size="60" />
+        <div v-for="(sec, idx) in customForm.sections" :key="idx" :id="'custom-sec-' + idx" class="sec-card"
+             :class="{ 'sec-card-active': activeSecIdx === idx }" @click="activeSecIdx = idx">
           <div class="sec-row">
             <span class="sec-no">{{ cnNum(idx) }}、</span>
             <el-select v-model="sec.qType" placeholder="选择题型" style="width:150px" @change="onSectionTypeChange(sec)">
@@ -123,6 +173,21 @@
             </template>
             <span v-else class="custom-hint">{{ defaultSizeHint(sec) }}</span>
           </div>
+          <div class="sec-row sec-row2">
+            <span class="sec-label">原卷切图</span>
+            <template v-if="hasRegion(idx)">
+              <el-tag size="small" type="success">已框选 · 第 {{ paperImageNo(sec.paperRegion.image) }} 张图</el-tag>
+              <el-button size="small" text type="primary" @click.stop="locateRegion(idx)">查看区域</el-button>
+              <el-button size="small" text type="primary" @click.stop="startRebox(idx)">重新框选</el-button>
+              <el-button size="small" text type="danger" @click.stop="clearRegion(idx)">移除切图</el-button>
+            </template>
+            <template v-else>
+              <span class="custom-hint">{{ paperImages.length ? '未框选原卷区域' : '导入试卷图片后可框选原卷区域' }}</span>
+              <el-button v-if="paperImages.length" size="small" text type="primary" @click.stop="startRebox(idx)">
+                框选原卷区域
+              </el-button>
+            </template>
+          </div>
         </div>
 
         <div class="total-bar">
@@ -132,7 +197,7 @@
       </div>
       <template #footer>
         <el-button @click="customDlg = false">取消</el-button>
-        <el-button type="primary" :loading="customSaving" @click="saveCustom">
+        <el-button type="primary" :loading="customSaving" :disabled="uploadingPaper" @click="saveCustom">
           {{ customEditingId ? '保存修改' : '创建答题卡' }}
         </el-button>
       </template>
@@ -208,7 +273,7 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, onMounted } from 'vue'
+import { ref, reactive, computed, onMounted, onBeforeUnmount, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import http, { Q_TYPE_LABELS, Q_TYPE_OPTIONS, loadQuestionTypes } from '../api'
 
@@ -282,24 +347,219 @@ function onSectionTypeChange(sec) {
 }
 function addCustomSection() {
   customForm.sections.push(newSection('CHOICE'))
+  activeSecIdx.value = customForm.sections.length - 1
 }
 function removeCustomSection(idx) {
   customForm.sections.splice(idx, 1)
+  if (reboxIndex.value === idx) reboxIndex.value = null
+  else if (reboxIndex.value != null && reboxIndex.value > idx) reboxIndex.value--
+  if (activeSecIdx.value === idx) activeSecIdx.value = -1
 }
 function moveCustomSection(idx, dir) {
   const to = idx + dir
   if (to < 0 || to >= customForm.sections.length) return
   const arr = customForm.sections
   ;[arr[idx], arr[to]] = [arr[to], arr[idx]]
+  reboxIndex.value = null
+  activeSecIdx.value = -1
 }
 function addOnePage() {
   customForm.pageCount = Math.min(64, (Number(customForm.pageCount) || 1) + 1)
+}
+
+/* ---------- 原卷试卷图片与区域框选（仅自定义答题卡） ---------- */
+const paperImages = ref([])        // [{ token, url }]
+const curPaperToken = ref('')
+const uploadingPaper = ref(false)
+const regionStageRef = ref(null)
+const reboxIndex = ref(null)       // 正在框选/重新框选的大题下标
+const activeSecIdx = ref(-1)       // 当前选中的大题（与框选区域高亮联动）
+const drawing = reactive({ active: false, x: 0, y: 0, w: 0, h: 0 })
+let dragStart = null
+
+const curPaper = computed(() =>
+  paperImages.value.find(im => im.token === curPaperToken.value) || null)
+const curRegions = computed(() =>
+  customForm.sections.map((sec, idx) => ({ sec, idx }))
+    .filter(r => r.sec.paperRegion?.image && r.sec.paperRegion.image === curPaperToken.value))
+const hasRegion = idx => !!(customForm.sections[idx]?.paperRegion?.image)
+const paperImageNo = token => {
+  const i = paperImages.value.findIndex(im => im.token === token)
+  return i >= 0 ? i + 1 : '?'
+}
+const round4 = v => Math.round(v * 10000) / 10000
+function regionStyle(r) {
+  if (!r) return {}
+  return {
+    left: (Number(r.x) || 0) * 100 + '%',
+    top: (Number(r.y) || 0) * 100 + '%',
+    width: (Number(r.w) || 0) * 100 + '%',
+    height: (Number(r.h) || 0) * 100 + '%',
+  }
+}
+function normRegion(r) {
+  if (!r || !r.image) return null
+  return {
+    image: String(r.image),
+    x: Math.max(0, Math.min(1, Number(r.x) || 0)),
+    y: Math.max(0, Math.min(1, Number(r.y) || 0)),
+    w: Math.max(0, Math.min(1, Number(r.w) || 0)),
+    h: Math.max(0, Math.min(1, Number(r.h) || 0)),
+  }
+}
+function onPaperFileChange(uploadFile) {
+  const raw = uploadFile?.raw
+  if (!raw) return
+  if (!/^image\//.test(raw.type || '')) {
+    ElMessage.warning('请选择 JPG/PNG 等图片文件')
+    return
+  }
+  if (raw.size > 25 * 1024 * 1024) {
+    ElMessage.warning('试卷图片不能超过 25MB')
+    return
+  }
+  uploadPaperFile(raw)
+}
+async function uploadPaperFile(raw) {
+  const fd = new FormData()
+  fd.append('file', raw, raw.name || 'paper.jpg')
+  uploadingPaper.value = true
+  try {
+    const r = await http.post('/answer-sheet/paper-image', fd, {
+      headers: { 'Content-Type': 'multipart/form-data' }, timeout: 120000,
+    })
+    const im = { token: r.token, url: r.url || `/api/answer-sheet/paper-image/${r.token}` }
+    paperImages.value.push(im)
+    curPaperToken.value = im.token
+    ElMessage.success('试卷图片已导入，请在图片上拖动框选区域')
+  } catch (e) { /* 拦截器已提示 */ } finally {
+    uploadingPaper.value = false
+  }
+}
+function removePaperImage(token) {
+  paperImages.value = paperImages.value.filter(im => im.token !== token)
+  for (const sec of customForm.sections) {
+    if (sec.paperRegion && sec.paperRegion.image === token) delete sec.paperRegion
+  }
+  if (curPaperToken.value === token) curPaperToken.value = paperImages.value[0]?.token || ''
+  if (reboxIndex.value != null) reboxIndex.value = null
+}
+function selectRegionSection(idx) {
+  activeSecIdx.value = idx
+  nextTick(() => document.getElementById('custom-sec-' + idx)?.scrollIntoView({ block: 'nearest' }))
+}
+function onRegionBoxMouseDown(e, idx) {
+  if (reboxIndex.value != null) {
+    onRegionMouseDown(e)   // 重新框选时允许直接覆盖已有区域拖动
+  } else {
+    selectRegionSection(idx)
+  }
+}
+function startRebox(idx) {
+  if (!paperImages.value.length) {
+    ElMessage.warning('请先导入试卷图片')
+    return
+  }
+  const sec = customForm.sections[idx]
+  if (sec?.paperRegion?.image && paperImages.value.some(im => im.token === sec.paperRegion.image)) {
+    curPaperToken.value = sec.paperRegion.image
+  } else if (!curPaperToken.value) {
+    curPaperToken.value = paperImages.value[0].token
+  }
+  activeSecIdx.value = idx
+  reboxIndex.value = idx
+  nextTick(() => regionStageRef.value?.scrollIntoView({ block: 'nearest' }))
+}
+function cancelRebox() { reboxIndex.value = null }
+function locateRegion(idx) {
+  const sec = customForm.sections[idx]
+  if (!sec?.paperRegion?.image) return
+  if (paperImages.value.some(im => im.token === sec.paperRegion.image)) {
+    curPaperToken.value = sec.paperRegion.image
+  }
+  activeSecIdx.value = idx
+  nextTick(() => regionStageRef.value?.scrollIntoView({ block: 'nearest' }))
+}
+function clearRegion(idx) {
+  const sec = customForm.sections[idx]
+  if (sec) delete sec.paperRegion
+  if (reboxIndex.value === idx) reboxIndex.value = null
+}
+function eventPos(e) {
+  const stage = regionStageRef.value
+  if (!stage) return null
+  const r = stage.getBoundingClientRect()
+  if (r.width <= 0 || r.height <= 0) return null
+  return {
+    x: Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)),
+    y: Math.max(0, Math.min(1, (e.clientY - r.top) / r.height)),
+  }
+}
+function onRegionMouseDown(e) {
+  if (e.button !== 0 || !curPaper.value) return
+  const p = eventPos(e)
+  if (!p) return
+  e.preventDefault()
+  dragStart = { x: p.x, y: p.y }
+  Object.assign(drawing, { active: true, x: round4(p.x), y: round4(p.y), w: 0, h: 0 })
+}
+function onRegionMouseMove(e) {
+  if (!dragStart) return
+  const p = eventPos(e)
+  if (!p) return
+  Object.assign(drawing, {
+    x: round4(Math.min(dragStart.x, p.x)),
+    y: round4(Math.min(dragStart.y, p.y)),
+    w: round4(Math.abs(p.x - dragStart.x)),
+    h: round4(Math.abs(p.y - dragStart.y)),
+  })
+}
+function onRegionMouseUp() {
+  if (!dragStart) return
+  dragStart = null
+  const r = { image: curPaperToken.value, x: drawing.x, y: drawing.y, w: drawing.w, h: drawing.h }
+  drawing.active = false
+  if (r.w < 0.02 || r.h < 0.02) {
+    ElMessage.warning('框选区域太小，请在图片上按住拖动框出完整题目区域')
+    return
+  }
+  if (!r.image) {
+    ElMessage.warning('请先导入并选择一张试卷图片')
+    return
+  }
+  if (reboxIndex.value != null && customForm.sections[reboxIndex.value]) {
+    const idx = reboxIndex.value
+    customForm.sections[idx].paperRegion = normRegion(r)
+    reboxIndex.value = null
+    activeSecIdx.value = idx
+    ElMessage.success(`已为第 ${idx + 1} 个大题框选原卷区域`)
+    return
+  }
+  const prev = customForm.sections[customForm.sections.length - 1]
+  const qType = prev?.qType || 'CHOICE'
+  const ns = newSection(qType)
+  ns.paperRegion = normRegion(r)
+  customForm.sections.push(ns)
+  activeSecIdx.value = customForm.sections.length - 1
+  ElMessage.success('已框选区域并新增大题，请在下方设置题型、小题数与分值')
+}
+function onCustomDlgClosed() {
+  dragStart = null
+  drawing.active = false
+  reboxIndex.value = null
+  activeSecIdx.value = -1
 }
 function openCreateCustom() {
   customEditingId.value = null
   customForm.title = ''
   customForm.pageCount = 1
   customForm.sections = [newSection('CHOICE')]
+  paperImages.value = []
+  curPaperToken.value = ''
+  reboxIndex.value = null
+  activeSecIdx.value = -1
+  drawing.active = false
+  dragStart = null
   customDlg.value = true
 }
 async function openEditCustom(row) {
@@ -308,14 +568,36 @@ async function openEditCustom(row) {
     customEditingId.value = row.id
     customForm.title = d.title || row.title || ''
     customForm.pageCount = Math.max(1, Number(d.minPages) || 1)
-    customForm.sections = (d.sections || []).map(s => ({
-      qType: s.qType || '',
-      sectionName: s.sectionName || '',
-      count: Math.max(1, Number(s.count) || 1),
-      score: Number(s.score) || 1,
-      customSize: !!s.customSize,
-      size: Math.max(1, Number(s.size) || (isBubble(s) ? 5 : 4)),
-    }))
+    const imgs = []
+    for (const x of (d.paperImages || [])) {
+      const token = typeof x === 'string' ? x : x?.token
+      if (!token || imgs.some(im => im.token === token)) continue
+      imgs.push({ token, url: (x && x.url) || `/api/answer-sheet/paper-image/${token}` })
+    }
+    customForm.sections = (d.sections || []).map(s => {
+      const sec = {
+        qType: s.qType || '',
+        sectionName: s.sectionName || '',
+        count: Math.max(1, Number(s.count) || 1),
+        score: Number(s.score) || 1,
+        customSize: !!s.customSize,
+        size: Math.max(1, Number(s.size) || (isBubble(s) ? 5 : 4)),
+      }
+      const reg = normRegion(s.paperRegion)
+      if (reg) {
+        sec.paperRegion = reg
+        if (!imgs.some(im => im.token === reg.image)) {
+          imgs.push({ token: reg.image, url: `/api/answer-sheet/paper-image/${reg.image}` })
+        }
+      }
+      return sec
+    })
+    paperImages.value = imgs
+    curPaperToken.value = imgs[0]?.token || ''
+    reboxIndex.value = null
+    activeSecIdx.value = -1
+    drawing.active = false
+    dragStart = null
     customDlg.value = true
   } catch (e) { /* 拦截器已提示 */ }
 }
@@ -342,6 +624,7 @@ async function saveCustom() {
   const payload = {
     title: (customForm.title || '').trim(),
     pageCount: Math.max(1, Number(customForm.pageCount) || 1),
+    paperImages: paperImages.value.map(im => ({ token: im.token })),
     sections: customForm.sections.map(s => ({
       sectionName: (s.sectionName || '').trim() || (Q_TYPE_LABELS[s.qType] || ''),
       qType: s.qType,
@@ -349,6 +632,11 @@ async function saveCustom() {
       score: Number(s.score),
       customSize: !!s.customSize,
       size: s.customSize ? Number(s.size) || 1 : null,
+      paperRegion: s.paperRegion?.image ? {
+        image: s.paperRegion.image,
+        x: round4(s.paperRegion.x), y: round4(s.paperRegion.y),
+        w: round4(s.paperRegion.w), h: round4(s.paperRegion.h),
+      } : null,
     })),
   }
   customSaving.value = true
@@ -613,6 +901,13 @@ async function batchDel() {
 onMounted(() => {
   loadQuestionTypes()
   load()
+  window.addEventListener('mousemove', onRegionMouseMove)
+  window.addEventListener('mouseup', onRegionMouseUp)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('mousemove', onRegionMouseMove)
+  window.removeEventListener('mouseup', onRegionMouseUp)
 })
 </script>
 
@@ -651,4 +946,57 @@ onMounted(() => {
   display: flex; align-items: center; gap: 24px; padding: 10px 12px;
   background: #f4f9ff; border-radius: 6px; font-size: 13px; color: #303133;
 }
+
+/* 自定义答题卡：原卷试卷图片与区域框选 */
+.paper-upload { margin-left: auto; display: inline-block; flex: none; }
+.paper-editor {
+  border: 1px solid #d9ecff; background: #f7fbff; border-radius: 6px;
+  padding: 10px 12px; margin-bottom: 12px;
+}
+.paper-tabs { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.paper-tab {
+  display: flex; align-items: center; gap: 4px; padding: 3px 6px;
+  border: 1px solid #dcdfe6; border-radius: 4px; background: #fff;
+  cursor: pointer; font-size: 12px; color: #606266; line-height: 1.2;
+}
+.paper-tab.active { border-color: #409eff; background: #ecf5ff; color: #409eff; font-weight: 600; }
+.paper-tab img { width: 30px; height: 40px; object-fit: cover; border-radius: 2px; display: block; }
+.paper-tab-tip { flex: 1 1 260px; min-width: 200px; line-height: 1.5; }
+.region-stage-wrap {
+  display: flex; justify-content: center; max-height: 66vh; overflow: auto;
+  background: #eef3f8; border-radius: 4px; padding: 6px;
+}
+.region-stage {
+  position: relative; display: inline-block; max-width: 100%;
+  line-height: 0; cursor: crosshair; user-select: none;
+}
+.region-img {
+  display: block; max-width: 100%; max-height: 62vh; width: auto; height: auto;
+  border-radius: 2px; box-shadow: 0 1px 6px rgba(0, 0, 0, .12);
+}
+.region-box {
+  position: absolute; border: 2px solid #409eff; background: rgba(64, 158, 255, .14);
+  border-radius: 2px; cursor: pointer; box-sizing: border-box;
+}
+.region-box.active {
+  border-color: #f56c6c; background: rgba(245, 108, 108, .16);
+  box-shadow: 0 0 0 2px rgba(245, 108, 108, .25); z-index: 2;
+}
+.region-box.region-draft {
+  border: 2px dashed #e6a23c; background: rgba(230, 162, 60, .18);
+  cursor: crosshair; pointer-events: none; z-index: 3;
+}
+.region-label {
+  position: absolute; left: 0; top: 0; background: #409eff; color: #fff;
+  font-size: 11px; line-height: 1; padding: 3px 5px; border-radius: 0 0 2px 0;
+  white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis;
+  font-weight: 600; pointer-events: none; box-sizing: border-box;
+}
+.region-box.active .region-label { background: #f56c6c; }
+.region-tip {
+  margin-top: 6px; font-size: 12px; color: #909399; line-height: 1.6;
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.region-rebox-tip { color: #e6a23c; }
+.sec-card-active { border-color: #409eff; background: #f5f9ff; }
 </style>

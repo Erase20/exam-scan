@@ -11,6 +11,7 @@ import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 
 import javax.imageio.ImageIO;
 import java.awt.image.BufferedImage;
@@ -44,6 +45,28 @@ public class AnswerSheetController {
     @PutMapping("/{id}/custom")
     public R<AnswerSheet> updateCustom(@PathVariable Long id, @RequestBody CustomSheetRequest req) {
         return R.ok(service.updateCustom(id, req));
+    }
+
+    /** 上传自定义答题卡的原卷试卷图片（返回 token，供框选区域与保存切图） */
+    @PostMapping(value = "/paper-image", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public R<Map<String, Object>> uploadPaperImage(@RequestParam("file") MultipartFile file) {
+        return R.ok(service.uploadPaperImage(file));
+    }
+
+    /** 查看已上传的原卷试卷图片（自定义答题卡编辑弹窗框选区域时显示） */
+    @GetMapping("/paper-image/{token}")
+    public ResponseEntity<byte[]> paperImage(@PathVariable String token) {
+        byte[] b = service.loadPaperImage(token);
+        return b == null ? ResponseEntity.notFound().build()
+                : ResponseEntity.ok().contentType(MediaType.IMAGE_JPEG).body(b);
+    }
+
+    /** 自定义答题卡保存的原卷区域切图（按隐藏试卷 ID + 大题序号），供阅卷分析时展示原题 */
+    @GetMapping("/paper-region/{paperId}/{sectionNo}")
+    public ResponseEntity<byte[]> paperRegion(@PathVariable Long paperId, @PathVariable int sectionNo) {
+        byte[] b = service.loadPaperRegion(paperId, sectionNo);
+        return b == null ? ResponseEntity.notFound().build()
+                : ResponseEntity.ok().contentType(MediaType.IMAGE_JPEG).body(b);
     }
 
     /** 读取自定义答题卡配置，供编辑弹窗回填 */

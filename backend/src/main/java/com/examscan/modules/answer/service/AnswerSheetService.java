@@ -26,13 +26,24 @@ import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.graphics.image.LosslessFactory;
 import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.multipart.MultipartFile;
 
+import javax.imageio.IIOImage;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.ImageWriter;
+import javax.imageio.stream.ImageOutputStream;
 import java.awt.*;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.math.BigDecimal;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.time.LocalDateTime;
 import java.util.*;
 import java.util.List;
@@ -62,6 +73,14 @@ public class AnswerSheetService {
     private final QuestionMapper questionMapper;
     private final GradingService gradingService;
     private final ObjectMapper json = new ObjectMapper();
+
+    @Value("${exam-scan.storage.root:./data/storage}")
+    private String storageRoot;
+
+    /** 自定义答题卡原卷图片与区域切图的存储子目录：{storageRoot}/custom-sheet */
+    private Path customSheetDir() {
+        return Paths.get(storageRoot, "custom-sheet").toAbsolutePath().normalize();
+    }
 
     /** 自定义答题卡背后隐藏试卷的类型标记（不在试卷管理中展示，仅供阅卷/统计复用） */
     public static final String CUSTOM_PAPER_TYPE = "CUSTOM_SHEET";
@@ -279,6 +298,9 @@ public class AnswerSheetService {
                         .orderByAsc(PaperItem::getSortNo));
             }
             Map<String, Object> layout = buildLayoutForItems(paper.getId(), items, cfg, minPages);
+            if (oldLayout.get("paperImages") != null) {
+                layout.put("paperImages", oldLayout.get("paperImages"));
+            }
             applyPreservedAnswers(layout, answersBySectionCell(oldLayout));
             try {
                 sheet.setLayoutJson(json.writeValueAsString(layout));
@@ -325,6 +347,7 @@ public class AnswerSheetService {
         }
         String title = normalizeCustomTitle(req.getTitle());
         List<Map<String, Object>> cfg = normalizeCustomSections(req.getSections());
+        List<Map<String, Object>> paperImages = normalizePaperImages(req.getPaperImages(), cfg);
         int minPages = normalizeMinPages(req.getPageCount());
 
         Paper paper = new Paper();
@@ -334,12 +357,15 @@ public class AnswerSheetService {
         paper.setDuration(0);
         applyPaperTotals(paper, cfg);
         paper.setDeleted(0);
+        paperMapper.insert(paper);
+        // 按框选区域切分原卷试卷图片并保存切图，再把切图地址写回配置（供阅卷分析时展示原题）
+        applyPaperCrops(paper.getId(), cfg);
         try {
             paper.setConfigJson(json.writeValueAsString(cfg));
         } catch (Exception e) {
             paper.setConfigJson(null);
         }
-        paperMapper.insert(paper);
+        paperMapper.updateById(paper);
 
         saveCustomSections(paper.getId(), cfg);
         saveCustomItems(paper.getId(), cfg, null);
@@ -348,6 +374,7 @@ public class AnswerSheetService {
                 .orderByAsc(PaperItem::getSectionNo)
                 .orderByAsc(PaperItem::getSortNo));
         Map<String, Object> layout = buildLayoutForItems(paper.getId(), items, cfg, minPages);
+        layout.put("paperImages", paperImages);
 
         AnswerSheet sheet = new AnswerSheet();
         sheet.setPaperId(paper.getId());
@@ -379,8 +406,10 @@ public class AnswerSheetService {
         }
         String title = normalizeCustomTitle(req.getTitle());
         List<Map<String, Object>> cfg = normalizeCustomSections(req.getSections());
+        List<Map<String, Object>> paperImages = normalizePaperImages(req.getPaperImages(), cfg);
         int minPages = normalizeMinPages(req.getPageCount());
         Map<String, String> oldAnswers = answersBySectionCell(oldLayout);
+        Set<String> oldImageTokens = paperImageTokensOf(oldLayout);
 
         Paper paper = sheet.getPaperId() == null ? null : paperMapper.selectById(sheet.getPaperId());
         if (paper == null) {
@@ -391,21 +420,21 @@ public class AnswerSheetService {
             paper.setDuration(0);
             applyPaperTotals(paper, cfg);
             paper.setDeleted(0);
-            try {
-                paper.setConfigJson(json.writeValueAsString(cfg));
-            } catch (Exception ignored) {
-            }
             paperMapper.insert(paper);
             sheet.setPaperId(paper.getId());
         } else {
             paper.setTitle(title);
             applyPaperTotals(paper, cfg);
-            try {
-                paper.setConfigJson(json.writeValueAsString(cfg));
-            } catch (Exception ignored) {
-            }
-            paperMapper.updateById(paper);
         }
+        // 原卷框选区域重新生成切图，并同步到隐藏试卷配置（阅卷分析展示原题用）
+        applyPaperCrops(paper.getId(), cfg);
+        try {
+            paper.setConfigJson(json.writeValueAsString(cfg));
+        } catch (Exception ignored) {
+        }
+        paperMapper.updateById(paper);
+        // 清理本次编辑中已不再引用的旧上传图片
+        cleanupUnusedImageTokens(oldImageTokens, paperImages);
 
         saveCustomSections(paper.getId(), cfg);
         Map<String, PaperItem> reuse = new HashMap<>();
@@ -421,6 +450,7 @@ public class AnswerSheetService {
                 .orderByAsc(PaperItem::getSectionNo)
                 .orderByAsc(PaperItem::getSortNo));
         Map<String, Object> layout = buildLayoutForItems(paper.getId(), items, cfg, minPages);
+        layout.put("paperImages", paperImages);
         applyPreservedAnswers(layout, oldAnswers);
 
         sheet.setTitle(title);
@@ -456,6 +486,7 @@ public class AnswerSheetService {
         out.put("pageCount", layout.getOrDefault("pageCount", 1));
         out.put("minPages", asInt(layout.get("minPages"), 1));
         out.put("sections", customSectionsOf(layout, sheet.getPaperId()));
+        out.put("paperImages", layout.getOrDefault("paperImages", List.of()));
         return out;
     }
 
@@ -475,6 +506,308 @@ public class AnswerSheetService {
         if (n < 1) n = 1;
         if (n > 64) throw new BizException("页数不能超过 64 页");
         return n;
+    }
+
+    // ---------------- 自定义答题卡：原卷试卷图片与区域切图 ----------------
+    private static final String PAPER_IMAGE_TOKEN_RE = "[a-f0-9]{16,64}";
+
+    /** 上传自定义答题卡的原卷试卷图片：统一转 JPEG 保存，返回 token 供框选区域与保存切图 */
+    public Map<String, Object> uploadPaperImage(MultipartFile file) {
+        if (file == null || file.isEmpty()) {
+            throw new BizException("请选择试卷图片");
+        }
+        if (file.getSize() > 25L * 1024 * 1024) {
+            throw new BizException("试卷图片不能超过 25MB");
+        }
+        BufferedImage raw;
+        try (InputStream in = file.getInputStream()) {
+            raw = ImageIO.read(in);
+        } catch (Exception e) {
+            raw = null;
+        }
+        if (raw == null || raw.getWidth() < 50 || raw.getHeight() < 50) {
+            throw new BizException("图片无法识别，请上传 JPG/PNG 格式的试卷图片");
+        }
+        BufferedImage rgb = toRgb(raw);
+        int maxSide = 3200;
+        if (Math.max(rgb.getWidth(), rgb.getHeight()) > maxSide) {
+            rgb = scaleDown(rgb, maxSide);
+        }
+        String token = UUID.randomUUID().toString().replace("-", "");
+        try {
+            Path srcDir = customSheetDir().resolve("src");
+            Files.createDirectories(srcDir);
+            writeJpeg(rgb, srcDir.resolve(token + ".jpg"), 0.92f);
+        } catch (Exception e) {
+            log.warn("保存试卷图片失败: {}", e.getMessage());
+            throw new BizException("保存试卷图片失败");
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("token", token);
+        out.put("url", "/api/answer-sheet/paper-image/" + token);
+        out.put("width", rgb.getWidth());
+        out.put("height", rgb.getHeight());
+        return out;
+    }
+
+    /** 读取已上传的原卷试卷图片（编辑弹窗框选区域时显示） */
+    public byte[] loadPaperImage(String token) {
+        if (token == null || !token.matches(PAPER_IMAGE_TOKEN_RE)) {
+            return null;
+        }
+        try {
+            Path p = customSheetDir().resolve("src").resolve(token + ".jpg");
+            return Files.exists(p) ? Files.readAllBytes(p) : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 读取自定义答题卡保存的原卷区域切图（按隐藏试卷 paperId + 大题序号） */
+    public byte[] loadPaperRegion(Long paperId, int sectionNo) {
+        if (paperId == null || sectionNo < 1) {
+            return null;
+        }
+        try {
+            Path p = customSheetDir().resolve(paperId + "-region-" + sectionNo + ".jpg");
+            return Files.exists(p) ? Files.readAllBytes(p) : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 校验并整理原卷试卷图片列表：图片需已上传，且覆盖所有大题区域引用的图片 */
+    private List<Map<String, Object>> normalizePaperImages(List<CustomSheetRequest.PaperImage> images,
+                                                           List<Map<String, Object>> cfg) {
+        Set<String> tokens = new LinkedHashSet<>();
+        if (images != null) {
+            for (CustomSheetRequest.PaperImage im : images) {
+                if (im == null || im.getToken() == null || im.getToken().isBlank()) continue;
+                String t = im.getToken().trim();
+                if (!t.matches(PAPER_IMAGE_TOKEN_RE)) {
+                    throw new BizException("试卷图片标识无效，请重新上传试卷图片");
+                }
+                tokens.add(t);
+            }
+        }
+        for (Map<String, Object> s : cfg) {
+            Object pr = s.get("paperRegion");
+            if (pr instanceof Map<?, ?> region) {
+                Object img = region.get("image");
+                if (img != null && !String.valueOf(img).isBlank()) {
+                    tokens.add(String.valueOf(img));
+                }
+            }
+        }
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (String t : tokens) {
+            Path p = customSheetDir().resolve("src").resolve(t + ".jpg");
+            if (!Files.exists(p)) {
+                throw new BizException("试卷图片不存在或已失效，请重新上传试卷图片");
+            }
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("token", t);
+            m.put("url", "/api/answer-sheet/paper-image/" + t);
+            out.add(m);
+        }
+        return out;
+    }
+
+    /** 按各大题框选区域从原卷图片切分并保存切图，同时把切图地址写入大题配置；清理失效旧切图 */
+    private void applyPaperCrops(Long paperId, List<Map<String, Object>> cfg) {
+        if (paperId == null || cfg == null) return;
+        Path dir = customSheetDir();
+        Set<Integer> keep = new HashSet<>();
+        for (int i = 0; i < cfg.size(); i++) {
+            Map<String, Object> sec = cfg.get(i);
+            sec.remove("paperCrop");
+            Object pr = sec.get("paperRegion");
+            if (!(pr instanceof Map<?, ?> region)) continue;
+            String token = String.valueOf(region.get("image"));
+            int sectionNo = i + 1;
+            try {
+                Path src = dir.resolve("src").resolve(token + ".jpg");
+                if (!Files.exists(src)) {
+                    throw new BizException("第 " + sectionNo + " 个大题引用的试卷图片不存在，请重新上传");
+                }
+                BufferedImage img = ImageIO.read(src.toFile());
+                if (img == null) {
+                    throw new BizException("试卷图片无法读取，请重新上传");
+                }
+                int iw = img.getWidth(), ih = img.getHeight();
+                double x = clamp01(asDouble(region.get("x")));
+                double y = clamp01(asDouble(region.get("y")));
+                double w = clamp01(asDouble(region.get("w")));
+                double h = clamp01(asDouble(region.get("h")));
+                int px = (int) Math.floor(x * iw);
+                int py = (int) Math.floor(y * ih);
+                int pw = (int) Math.ceil(w * iw);
+                int ph = (int) Math.ceil(h * ih);
+                px = Math.max(0, Math.min(iw - 1, px));
+                py = Math.max(0, Math.min(ih - 1, py));
+                pw = Math.max(1, Math.min(iw - px, pw));
+                ph = Math.max(1, Math.min(ih - py, ph));
+                BufferedImage crop = toRgb(img.getSubimage(px, py, pw, ph));
+                Files.createDirectories(dir);
+                writeJpeg(crop, dir.resolve(paperId + "-region-" + sectionNo + ".jpg"), 0.92f);
+                sec.put("paperCrop", "/api/answer-sheet/paper-region/" + paperId + "/" + sectionNo
+                        + "?v=" + System.currentTimeMillis());
+                keep.add(sectionNo);
+            } catch (BizException e) {
+                throw e;
+            } catch (Exception e) {
+                log.warn("保存原卷切图失败 paperId={} section={}: {}", paperId, sectionNo, e.getMessage());
+                throw new BizException("保存原卷切图失败：第 " + sectionNo + " 个大题，请重试");
+            }
+        }
+        // 清理已删除/已移除切图的大题旧文件
+        if (Files.isDirectory(dir)) {
+            String prefix = paperId + "-region-";
+            try (var stream = Files.list(dir)) {
+                stream.filter(Files::isRegularFile).forEach(p -> {
+                    String name = p.getFileName().toString();
+                    if (!name.startsWith(prefix) || !name.endsWith(".jpg")) return;
+                    try {
+                        int no = Integer.parseInt(name.substring(prefix.length(), name.length() - 4));
+                        if (!keep.contains(no)) Files.deleteIfExists(p);
+                    } catch (Exception ignored) {
+                    }
+                });
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private static double asDouble(Object o) {
+        if (o instanceof Number n) return n.doubleValue();
+        try {
+            return Double.parseDouble(String.valueOf(o));
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    /** 布局中引用的全部原卷图片 token */
+    private static Set<String> paperImageTokensOf(Map<String, Object> layout) {
+        Set<String> out = new LinkedHashSet<>();
+        if (layout == null) return out;
+        Object pi = layout.get("paperImages");
+        if (pi instanceof List<?> list) {
+            for (Object o : list) {
+                if (o instanceof Map<?, ?> m && m.get("token") != null) {
+                    out.add(String.valueOf(m.get("token")));
+                }
+            }
+        }
+        Object cfg = layout.get("config");
+        if (cfg instanceof List<?> list) {
+            for (Object o : list) {
+                if (o instanceof Map<?, ?> s && s.get("paperRegion") instanceof Map<?, ?> r
+                        && r.get("image") != null) {
+                    out.add(String.valueOf(r.get("image")));
+                }
+            }
+        }
+        return out;
+    }
+
+    /** 编辑自定义答题卡后，清理已不再被引用的旧上传图片 */
+    private void cleanupUnusedImageTokens(Set<String> oldTokens, List<Map<String, Object>> newImages) {
+        if (oldTokens == null || oldTokens.isEmpty()) return;
+        Set<String> keep = new HashSet<>();
+        if (newImages != null) {
+            for (Map<String, Object> m : newImages) {
+                if (m.get("token") != null) keep.add(String.valueOf(m.get("token")));
+            }
+        }
+        for (String t : oldTokens) {
+            if (keep.contains(t) || t == null || !t.matches(PAPER_IMAGE_TOKEN_RE)) continue;
+            try {
+                Files.deleteIfExists(customSheetDir().resolve("src").resolve(t + ".jpg"));
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    /** 删除自定义答题卡时清理其原卷图片与区域切图文件 */
+    private void cleanupPaperFiles(Long paperId, Map<String, Object> layout) {
+        if (paperId == null) return;
+        try {
+            for (String t : paperImageTokensOf(layout)) {
+                if (t != null && t.matches(PAPER_IMAGE_TOKEN_RE)) {
+                    Files.deleteIfExists(customSheetDir().resolve("src").resolve(t + ".jpg"));
+                }
+            }
+            Path dir = customSheetDir();
+            if (Files.isDirectory(dir)) {
+                String prefix = paperId + "-region-";
+                try (var stream = Files.list(dir)) {
+                    stream.filter(Files::isRegularFile)
+                            .filter(p -> {
+                                String name = p.getFileName().toString();
+                                return name.startsWith(prefix) && name.endsWith(".jpg");
+                            })
+                            .forEach(p -> {
+                                try {
+                                    Files.deleteIfExists(p);
+                                } catch (Exception ignored) {
+                                }
+                            });
+                }
+            }
+        } catch (Exception e) {
+            log.warn("清理自定义答题卡原卷图片失败 paperId={}: {}", paperId, e.getMessage());
+        }
+    }
+
+    private static BufferedImage toRgb(BufferedImage src) {
+        if (src == null) return null;
+        if (src.getType() == BufferedImage.TYPE_INT_RGB) return src;
+        BufferedImage out = new BufferedImage(src.getWidth(), src.getHeight(), BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = out.createGraphics();
+        try {
+            g.setColor(Color.WHITE);
+            g.fillRect(0, 0, src.getWidth(), src.getHeight());
+            g.drawImage(src, 0, 0, null);
+        } finally {
+            g.dispose();
+        }
+        return out;
+    }
+
+    private static BufferedImage scaleDown(BufferedImage src, int maxSide) {
+        double scale = (double) maxSide / Math.max(src.getWidth(), src.getHeight());
+        int w = Math.max(1, (int) Math.round(src.getWidth() * scale));
+        int h = Math.max(1, (int) Math.round(src.getHeight() * scale));
+        BufferedImage out = new BufferedImage(w, h, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = out.createGraphics();
+        try {
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            g.setRenderingHint(RenderingHints.KEY_RENDERING, RenderingHints.VALUE_RENDER_QUALITY);
+            g.setColor(Color.WHITE);
+            g.fillRect(0, 0, w, h);
+            g.drawImage(src, 0, 0, w, h, null);
+        } finally {
+            g.dispose();
+        }
+        return out;
+    }
+
+    private static void writeJpeg(BufferedImage img, Path out, float quality) throws Exception {
+        Path parent = out.getParent();
+        if (parent != null) Files.createDirectories(parent);
+        ImageWriter writer = ImageIO.getImageWritersByFormatName("jpeg").next();
+        ImageWriteParam param = writer.getDefaultWriteParam();
+        if (param.canWriteCompressed()) {
+            param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+            param.setCompressionQuality(quality);
+        }
+        try (ImageOutputStream ios = ImageIO.createImageOutputStream(out.toFile())) {
+            writer.setOutput(ios);
+            writer.write(null, new IIOImage(img, null, null), param);
+        } finally {
+            writer.dispose();
+        }
     }
 
     /** 校验并规范化大题配置：题型来自题型字典，小题数量/分数合法，自动汇总总分 */
@@ -535,6 +868,27 @@ public class AnswerSheetService {
             m.put("score", score);
             m.put("customSize", customSize);
             m.put("size", size);
+            CustomSheetRequest.PaperRegion pr = s.getPaperRegion();
+            if (pr != null && pr.getImage() != null && !pr.getImage().isBlank()) {
+                String img = pr.getImage().trim();
+                if (!img.matches("[a-f0-9]{16,64}")) {
+                    throw new BizException("第 " + (i + 1) + " 个大题的原卷图片标识无效，请重新上传试卷图片");
+                }
+                double x = clamp01(pr.getX()), y = clamp01(pr.getY());
+                double w = clamp01(pr.getW()), h = clamp01(pr.getH());
+                if (x + w > 1) w = 1 - x;
+                if (y + h > 1) h = 1 - y;
+                if (w < 0.01 || h < 0.01) {
+                    throw new BizException("第 " + (i + 1) + " 个大题的原卷框选区域过小，请重新框选");
+                }
+                Map<String, Object> region = new LinkedHashMap<>();
+                region.put("image", img);
+                region.put("x", round5(x));
+                region.put("y", round5(y));
+                region.put("w", round5(w));
+                region.put("h", round5(h));
+                m.put("paperRegion", region);
+            }
             out.add(m);
         }
         if (out.isEmpty()) {
@@ -697,6 +1051,16 @@ public class AnswerSheetService {
         }
     }
 
+    private static double clamp01(Double v) {
+        double d = v == null ? 0 : v;
+        if (Double.isNaN(d)) return 0;
+        return Math.max(0, Math.min(1, d));
+    }
+
+    private static double round5(double v) {
+        return Math.round(v * 100000d) / 100000d;
+    }
+
     private static BigDecimal asScore(Object o) {
         if (o == null) return BigDecimal.ZERO;
         if (o instanceof BigDecimal bd) return bd;
@@ -724,6 +1088,7 @@ public class AnswerSheetService {
             paperMapper.deleteById(paper.getId());
             itemMapper.delete(new LambdaQueryWrapper<PaperItem>().eq(PaperItem::getPaperId, paper.getId()));
             sectionMapper.delete(new LambdaQueryWrapper<PaperSection>().eq(PaperSection::getPaperId, paper.getId()));
+            cleanupPaperFiles(paper.getId(), layout);
         } catch (Exception e) {
             log.warn("清理自定义答题卡关联试卷失败 sheetId={}: {}", sheet.getId(), e.getMessage());
         }

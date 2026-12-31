@@ -528,11 +528,17 @@ public class PaperService {
                 .orderByAsc(PaperItem::getSectionNo)
                 .orderByAsc(PaperItem::getSortNo));
         List<Map<String, Object>> rows = new ArrayList<>();
+        Map<Integer, String> sectionCrops = customSectionCrops(paper);
         for (PaperItem it : items) {
             Question q = questionMapper.selectById(it.getQuestionId());
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("item", it);
             m.put("question", q);
+            // 自定义答题卡：把所属大题保存的原卷切图地址附到明细行，供阅卷原图弹窗分析展示原题
+            String crop = sectionCrops.get(it.getSectionNo() == null ? 0 : it.getSectionNo());
+            if (crop != null) {
+                m.put("paperCrop", crop);
+            }
             rows.add(m);
         }
         // 按大题分组（仅含已有小题的大题）
@@ -561,6 +567,27 @@ public class PaperService {
         out.put("items", rows);
         out.put("sections", sections);
         out.put("sectionList", sectionList);
+        return out;
+    }
+
+    /** 自定义答题卡：读取各大题保存的原卷切图地址（sectionNo -> paperCrop） */
+    private Map<Integer, String> customSectionCrops(Paper paper) {
+        Map<Integer, String> out = new HashMap<>();
+        if (paper == null || !"CUSTOM_SHEET".equals(paper.getPaperType())
+                || paper.getConfigJson() == null || paper.getConfigJson().isBlank()) {
+            return out;
+        }
+        try {
+            List<Map<String, Object>> cfg = json.readValue(paper.getConfigJson(),
+                    new TypeReference<List<Map<String, Object>>>() {});
+            for (int i = 0; i < cfg.size(); i++) {
+                Object crop = cfg.get(i) == null ? null : cfg.get(i).get("paperCrop");
+                if (crop != null && !String.valueOf(crop).isBlank()) {
+                    out.put(i + 1, String.valueOf(crop));
+                }
+            }
+        } catch (Exception ignored) {
+        }
         return out;
     }
 
