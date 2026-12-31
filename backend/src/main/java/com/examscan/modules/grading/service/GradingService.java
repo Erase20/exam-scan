@@ -164,17 +164,57 @@ public class GradingService {
         //    避免页码标识拍照识别失败时一直沿用第一页模板；
         // 3) 其余读取每页顶部机器可读页码标识。
         int pageCount = sheetPageCount(sheet);
+        // 归并目标有效性校验：只有「多页答题卡」且目标为同试卷同答题卡、仍有未扫描页时才允许合并；
+        // 单页答题卡每张都必须新建记录，避免下一位学生的答题卡被追加到上一位学生记录里。
+        boolean askedMerge = mergeInto != null;
+        Integer effectivePageParam = pageIndexParam;
+        GradeSheet mergeTarget = null;
+        if (mergeInto != null) {
+            mergeTarget = gradeSheetMapper.selectById(mergeInto);
+            boolean invalid = mergeTarget == null
+                    || !Objects.equals(mergeTarget.getPaperId(), paperId)
+                    || (mergeTarget.getSheetId() != null && !Objects.equals(mergeTarget.getSheetId(), sheet.getId()))
+                    || pageCount <= 1
+                    || scannedPageIndices(mergeTarget.getId()).size() >= pageCount;
+            if (invalid) {
+                log.info("忽略无效归并目标 mergeInto={}（不存在/不匹配/单页/已收齐），按新记录处理", mergeInto);
+                mergeInto = null;
+                mergeTarget = null;
+                if (askedMerge) effectivePageParam = null;
+            }
+        }
         int expectedNext = mergeInto != null ? nextUnscannedPage(mergeInto, pageCount) : -1;
+        int detectedPage = -1;
         int pageIndex;
-        if (pageIndexParam != null) {
-            pageIndex = pageIndexParam;
-        } else if (expectedNext >= 0) {
-            pageIndex = expectedNext;
+        if (effectivePageParam != null) {
+            pageIndex = effectivePageParam;
+        } else if (mergeInto != null) {
+            // 合并到已有记录时，先用图上机器页码标识核对拍的是哪一页：
+            // 若拍到的是已扫过的页（例如误拍下一位学生首页），不能当成「下一页」合并；
+            // 页码标识读不出时才按待扫下一页模板兜底。
+            detectedPage = PerspectiveCorrector.detectPage(norm, layout);
+            pageIndex = (detectedPage >= 0 && detectedPage < pageCount) ? detectedPage : expectedNext;
         } else {
             pageIndex = PerspectiveCorrector.detectPage(norm, layout);
         }
         if (pageIndex < 0) pageIndex = 0;
         if (pageIndex >= pageCount) pageIndex = pageCount - 1;
+        // 合并页重复检查：该页题目若已存在于目标记录（重复扫描/误传归并），不合并，改为新建记录
+        if (mergeInto != null && mergeTarget != null && mergeTarget.getDetailJson() != null) {
+            Set<Long> pageItemIds = new HashSet<>();
+            for (Object o : pageCellsOf(layout, pageIndex, pageH)) {
+                if (o instanceof Map<?, ?> c && c.get("paperItemId") instanceof Number n) {
+                    pageItemIds.add(n.longValue());
+                }
+            }
+            if (detailContainsAny(mergeTarget.getDetailJson(), pageItemIds)) {
+                boolean keepDetected = effectivePageParam != null || (detectedPage >= 0 && detectedPage < pageCount);
+                log.info("归并目标 {} 已包含第 {} 页题目，按新记录处理（保留页号={}）", mergeInto, pageIndex + 1, keepDetected);
+                mergeInto = null;
+                mergeTarget = null;
+                if (!keepDetected) pageIndex = 0;
+            }
+        }
         log.info("阅卷页模板 paperId={} sheetId={} 第 {}/{} 页（显式={}，归并目标={}，期望下一页={}）",
                 paperId, sheet.getId(), pageIndex + 1, pageCount, pageIndexParam, mergeInto, expectedNext);
         // 只处理属于当前页的题，并把全局 y 坐标减去 pageIndex*pageH，
@@ -206,9 +246,10 @@ public class GradingService {
         log.info("阅卷计时 paperId={} 考生识别 {}ms（涂卡{}）", paperId,
                 System.currentTimeMillis() - tInfoStart, bubbleNo != null ? bubbleNo : "未命中");
 
-        // 未显式指定合并目标时，按考号/姓名自动归并：同一考生已有多页阅卷记录
-        // 且尚未包含本页题目时，把本页明细合并进去，避免同一考生被拆成多条记录
-        if (mergeInto == null) {
+        // 未显式指定合并目标时，只有多页答题卡才按考号/姓名自动归并：
+        // 同一考生已有多页阅卷记录且尚未包含本页题目时，把本页明细合并进去；
+        // 单页答题卡一律每张新建一条记录。
+        if (mergeInto == null && pageCount > 1) {
             Long autoTarget = findAutoMergeTarget(sheet.getId(), pageStudent, cells);
             if (autoTarget != null) {
                 log.info("第 {} 页自动归并到阅卷记录 {}：考号={}，姓名={}",

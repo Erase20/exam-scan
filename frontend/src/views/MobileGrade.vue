@@ -39,22 +39,31 @@
       <div style="font-size:11px;color:#909399;margin:0 0 8px">
         异步模式：上传后即可继续拍下一张，系统在后台依次识别；两种模式均识别姓名 / 班级 / 考号
       </div>
-      <button type="button" class="m-shot" :class="{ disabled: !curPaperId || uploading }"
-              :disabled="!curPaperId || uploading" @click="frameVisible = true">
-        <span>📷 拍照录入（可连续拍下一张）</span>
+      <div class="m-sheet-mode" :class="{ multi: isMultiPage }">
+        <template v-if="isMultiPage">
+          📑 当前答题卡共 {{ sheetPageCount }} 页：每扫完一页会提示继续扫该生下一页，全部收齐后提示换下一位学生
+        </template>
+        <template v-else>
+          📄 当前答题卡为单页：每扫一张自动新建一条记录（即换下一位学生）
+        </template>
+      </div>
+      <button type="button" class="m-shot" :class="{ disabled: !curPaperId || uploading || captureLocked }"
+              :disabled="!curPaperId || uploading || captureLocked" @click="frameVisible = true">
+        <span>{{ captureLocked ? '⏳ 正在识别本页，请稍候…' : '📷 拍照录入' }}</span>
       </button>
       <div v-if="uploading" class="m-progress m-progress-upload"><i></i></div>
-      <label class="m-album" :class="{ disabled: !curPaperId || uploading }">
+      <div v-if="captureLocked" class="m-task-wait">
+        多页答题卡正在识别该生本页，完成后会提示继续拍下一页或换下一位学生
+      </div>
+      <label class="m-album" :class="{ disabled: !curPaperId || uploading || captureLocked }">
         <input type="file" accept="image/*" hidden
-               :disabled="!curPaperId || uploading" @change="e => onShot(e, false)" />
+               :disabled="!curPaperId || uploading || captureLocked" @change="e => onShot(e, false)" />
         从相册选择
       </label>
       <div class="m-page-merge">
-        <span class="m-page-merge-state">
-          {{ mergeIntoId == null ? '下一张照片将新建阅卷记录' : `下一张照片将合并到记录 #${mergeIntoId}（同一位学生的下一页）` }}
-        </span>
-        <button v-if="mergeIntoId != null" type="button" class="m-page-new"
-                :disabled="uploading" @click="mergeIntoId = null">换一位学生（新建记录）</button>
+        <span class="m-page-merge-state" :class="{ single: !isMultiPage }">{{ mergeHint }}</span>
+        <button v-if="isMultiPage && mergeIntoId != null" type="button" class="m-page-new"
+                :disabled="uploading || captureLocked" @click="mergeIntoId = null">换一位学生（新建记录）</button>
       </div>
       <div v-if="previewUrl" class="m-preview">
         <img :src="previewUrl" alt="拍照结果预览" />
@@ -66,9 +75,9 @@
         <div v-for="t in tasks" :key="t.taskId" class="m-task">
           <div class="m-task-line" @click="t.status === 'DONE' && taskDetail(t)">
             <span class="m-task-name">
-              <b v-if="t.studentNo">考号 {{ t.studentNo }}</b>
-              <b v-else-if="t.studentName">{{ t.studentName }}</b>
-              <b v-else>答题卡</b>
+              <b>{{ taskNo(t) }}</b>
+              <span class="m-task-stu"> · {{ taskName(t) }}</span>
+              <span v-if="t.pageCount > 1" class="m-task-stu"> · 第 {{ (t.pageIndex ?? 0) + 1 }}/{{ t.pageCount }} 页</span>
             </span>
             <span v-if="t.status === 'DONE'" class="m-task-score">{{ t.totalScore }}/{{ t.fullScore }}</span>
             <button type="button" class="m-task-btn" @click.stop="openTaskEdit(t)">改</button>
@@ -99,14 +108,18 @@
       </div>
       <div class="m-sub">考号 {{ result.studentNo || '未识别' }} · 姓名 {{ result.studentName || '未识别' }} · 班级 {{ result.className || '未识别' }}</div>
       <div class="m-sub">客观题 {{ result.objectiveScore }} 分 · {{ result.mode === 'fast' ? '快速截图模式' : '全部 OCR 模式' }}</div>
-      <div v-if="result.needNextPage" class="m-next-page">
+      <div v-if="showNextPagePrompt" class="m-next-page">
         <div class="m-next-page-title">📄 多页答题卡：已收第 {{ (result.pageIndex ?? 0) + 1 }} 页 / 共 {{ result.pageCount }} 页</div>
         <div class="m-next-page-text">请继续拍摄该生第 {{ (result.nextPageIndex ?? 0) + 1 }} 页，下一张会自动合并到记录 #{{ result.gradeId }}</div>
         <button type="button" class="m-next-page-btn" @click="frameVisible = true">📷 拍摄第 {{ (result.nextPageIndex ?? 0) + 1 }} 页</button>
       </div>
-      <div v-else-if="result.pageCount > 1" class="m-next-page done">
+      <div v-else-if="!result.needNextPage && result.pageCount > 1 && result.gradeId === latestScanId" class="m-next-page done">
         <div class="m-next-page-title">✅ 该生 {{ result.pageCount }} 页答题卡已全部扫描完成</div>
         <button type="button" class="m-next-page-btn" @click="mergeIntoId = null">换一位学生</button>
+      </div>
+      <div v-else-if="!result.needNextPage && !(result.pageCount > 1) && result.gradeId === latestScanId" class="m-next-page done">
+        <div class="m-next-page-title">✅ 单页答题卡已保存（记录 #{{ result.gradeId }}）</div>
+        <div class="m-next-page-text">下一位学生请直接拍摄下一张，将自动新建阅卷记录，不会合并到上一位学生</div>
       </div>
       <!-- 非考生库考生提示 + 修正入口 -->
       <div v-if="result.inLibrary === false" class="m-lib-warn">
@@ -153,6 +166,7 @@
       <div v-if="!records.length" class="m-muted">暂无记录，拍一张试试</div>
       <div v-for="r in records" :key="r.id" class="m-rec" @click="showRecord(r.id)">
         <span class="m-rec-no">{{ r.studentNo || '未识别考号' }}</span>
+        <span class="m-rec-name">{{ recordName(r) }}</span>
         <span class="m-rec-score">{{ r.totalScore }} / {{ r.fullScore }}</span>
         <span class="m-rec-time">{{ (r.createTime || '').slice(5, 16) }}</span>
       </div>
@@ -197,7 +211,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import http from '../api'
@@ -211,6 +225,10 @@ const uploading = ref(false)
 const result = ref(null)
 /** 多页答题卡：非空时下一张照片合并到该阅卷记录（同一位学生的第 2 页及以后） */
 const mergeIntoId = ref(null)
+/** 当前试卷答题卡模板页数：1=单页（每张独立新建），>1=多页（逐页合并并提示下一页） */
+const sheetPageCount = ref(1)
+/** 最近一次拍照识别出来的阅卷记录 id（用于只对刚扫的结果显示继续/完成提示） */
+const latestScanId = ref(null)
 const records = ref([])
 const polling = ref(false)
 const connOk = ref(null)      // null=检测中 true=正常 false=连不上
@@ -242,6 +260,43 @@ const urlPaperId = route.query.paperId ? Number(route.query.paperId) : null
 const switching = ref(false)
 const curPaperId = computed(() => (switching.value ? selPaperId.value : (urlPaperId || selPaperId.value)))
 const curPaper = computed(() => papers.value.find(p => Number(p.id) === Number(curPaperId.value)))
+const isMultiPage = computed(() => sheetPageCount.value > 1)
+const pendingTask = computed(() => tasks.value.some(t => t.status === 'PENDING' || t.status === 'PROCESSING'))
+// 多页答题卡必须等本页识别完再提示下一页，避免连拍时后续页找不到/误合并到上一位学生
+const captureLocked = computed(() => isMultiPage.value && pendingTask.value)
+const mergeHint = computed(() => {
+  if (!isMultiPage.value) return '单页答题卡：下一张照片将自动新建阅卷记录'
+  if (mergeIntoId.value == null) return `多页答题卡（共 ${sheetPageCount.value} 页）：下一张照片将新建阅卷记录`
+  const nextNo = result.value?.needNextPage && result.value?.gradeId === mergeIntoId.value && result.value?.nextPageIndex != null
+    ? result.value.nextPageIndex + 1 : null
+  return nextNo
+    ? `下一张照片将合并到记录 #${mergeIntoId.value}（该生第 ${nextNo} 页）`
+    : `下一张照片将合并到记录 #${mergeIntoId.value}（同一位学生的下一页）`
+})
+const showNextPagePrompt = computed(() =>
+  !!(result.value?.needNextPage && result.value?.gradeId === latestScanId.value
+    && result.value?.gradeId === mergeIntoId.value))
+
+const taskNo = t => (t.studentNo ? `考号 ${t.studentNo}` : '考号未识别')
+const taskName = t => (t.studentName && t.studentName !== '待确认' ? t.studentName : '姓名未识别')
+const recordName = r => (r.studentName && r.studentName !== '待确认' ? r.studentName : '姓名未识别')
+
+/** 读取当前试卷答题卡模板页数 */
+async function loadSheetPages(pid) {
+  sheetPageCount.value = 1
+  if (!pid) return
+  try {
+    const d = await http.get('/answer-sheet/list', { params: { paperId: pid, size: 1 } })
+    const rec = d?.records?.[0]
+    sheetPageCount.value = Math.max(1, Number(rec?.pageCount || 1))
+  } catch (e) { /* 读取失败按单页处理，后端仍会兜底拒绝单页合并 */ }
+}
+watch(curPaperId, pid => {
+  mergeIntoId.value = null
+  result.value = null
+  latestScanId.value = null
+  loadSheetPages(pid)
+}, { immediate: true })
 
 const verdictLabel = v => ({ CORRECT: '正确', WRONG: '错误', BLANK: '未作答', MULTI: '多涂', MANUAL: '待人工' }[v] || v)
 const verdictType = v => ({ CORRECT: 'success', WRONG: 'danger', BLANK: 'info', MULTI: 'warning', MANUAL: 'warning' }[v] || 'info')
@@ -312,6 +367,10 @@ async function handlePhoto(raw, fromCamera) {
     return
   }
   if (!curPaperId.value) { ElMessage.warning('请先选择试卷'); return }
+  if (captureLocked.value) {
+    ElMessage.warning('正在识别该生本页，请等完成后按提示继续拍下一页')
+    return
+  }
   uploading.value = true
   try {
     const file = await compressImage(raw)
@@ -335,26 +394,37 @@ async function handlePhoto(raw, fromCamera) {
 
 /** 拉取任务列表；新完成的切结果卡并移出识别队列（保留阅卷记录），不弹完成提示 */
 async function refreshTasks() {
-  const all = await http.get('/grading/tasks')
+  const all = (await http.get('/grading/tasks')) || []
   const doneAck = []
-  for (const t of (all || [])) {
-    if (t.status === 'DONE' && !shownTaskIds.has(t.taskId)) {
-      shownTaskIds.add(t.taskId)
-      // 修正弹窗打开时不切走当前结果，避免改错记录
-      if (!libDlg.value) {
-        result.value = { ...t, status: 'PENDING', gradeId: t.gradeId }
-        mergeIntoId.value = t.gradeId
+  // 按提交顺序处理刚完成的任务，保证多页连续提交时最终状态对应最后一张
+  const doneNow = all
+    .filter(t => t.status === 'DONE' && !shownTaskIds.has(t.taskId))
+    .sort((a, b) => (a.submitTime || 0) - (b.submitTime || 0))
+  for (const t of doneNow) {
+    shownTaskIds.add(t.taskId)
+    const pc = Number(t.pageCount || sheetPageCount.value || 1)
+    // 仅多页答题卡且该生还有未扫页时才保持合并；单页/已收齐一律清空，下一张新建记录
+    const keepMerge = pc > 1 && t.needNextPage && t.gradeId != null
+    mergeIntoId.value = keepMerge ? t.gradeId : null
+    // 修正弹窗打开时不切走当前结果，避免改错记录
+    if (!libDlg.value) {
+      result.value = { ...t, status: 'PENDING', gradeId: t.gradeId }
+      latestScanId.value = t.gradeId ?? null
+      if (keepMerge) {
+        ElMessage.warning(`请继续拍摄该生第 ${(t.nextPageIndex ?? 0) + 1} 页（共 ${pc} 页）`)
+      } else if (pc > 1) {
+        ElMessage.success(`该生 ${pc} 页答题卡已全部扫描完成，请换下一位学生`)
       }
-      loadRecords()
-      doneAck.push(t.taskId)
     }
+    loadRecords()
+    doneAck.push(t.taskId)
   }
   // 确认后的答题卡记录移出识别队列（仅清任务，不删阅卷记录；记录仍在「已提交」与阅卷记录中）
   for (const taskId of doneAck) {
     try { await http.post(`/grading/task/${taskId}/ack`) } catch (e) { /* 队列清失败不影响结果 */ }
   }
   // 已确认过的 DONE 任务也不再回显（防止 ack 失败后反复出现在队列）
-  tasks.value = (all || [])
+  tasks.value = all
     .filter(t => !(t.status === 'DONE' && shownTaskIds.has(t.taskId)))
     .map(t => ({ ...t }))
   return tasks.value
@@ -554,6 +624,13 @@ onBeforeUnmount(() => {
 .m-album { background: #f0f2f5; color: #409eff; }
 .m-page-merge { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 10px; }
 .m-page-merge-state { font-size: 12px; color: #67c23a; }
+.m-page-merge-state.single { color: #409eff; }
+.m-sheet-mode {
+  margin: 0 0 10px; padding: 8px 10px; border-radius: 8px; text-align: left;
+  font-size: 12px; line-height: 1.5; color: #409eff; background: #ecf5ff; border: 1px solid #b3d8ff;
+}
+.m-sheet-mode.multi { color: #b88230; background: #fdf6ec; border-color: #f5dab1; }
+.m-task-wait { font-size: 12px; color: #e6a23c; margin: -4px 0 10px; }
 .m-page-new { border: 1px solid #dcdfe6; background: #fff; border-radius: 8px; padding: 9px 0; font-size: 14px; font-family: inherit; color: #606266; cursor: pointer; }
 .m-page-new:disabled { opacity: .5; }
 .m-loading { animation: blink 1.2s infinite; }
@@ -581,6 +658,7 @@ onBeforeUnmount(() => {
 .m-task:last-child { border-bottom: none; }
 .m-task-line { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .m-task-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-task-stu { color: #909399; font-weight: 400; }
 .m-task-score { font-weight: 700; color: #409eff; }
 .m-task-btn { border: 1px solid #dcdfe6; background: #fff; border-radius: 5px; padding: 2px 7px; font-size: 11px; color: #606266; cursor: pointer; font-family: inherit; }
 .m-task-btn.danger { color: #f56c6c; border-color: #fbc4c4; }
@@ -605,8 +683,9 @@ onBeforeUnmount(() => {
 .m-crop { display: flex; flex-direction: column; align-items: center; gap: 2px; font-size: 11px; color: #909399; }
 .m-crop-img { width: 66px; height: 44px; border: 1px solid #eee; border-radius: 4px; }
 .m-muted { font-size: 12px; color: #909399; text-align: center; padding: 8px 0; }
-.m-rec { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px dashed #f0f0f0; font-size: 13px; cursor: pointer; }
-.m-rec-no { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-rec { display: flex; align-items: center; gap: 8px; padding: 8px 0; border-bottom: 1px dashed #f0f0f0; font-size: 13px; cursor: pointer; }
+.m-rec-no { flex: 0 0 auto; min-width: 76px; max-width: 110px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.m-rec-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #606266; }
 .m-rec-score { font-weight: 600; color: #409eff; }
 .m-rec-time { color: #c0c4cc; font-size: 11px; }
 </style>

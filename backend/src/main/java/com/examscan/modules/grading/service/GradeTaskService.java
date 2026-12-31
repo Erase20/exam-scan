@@ -250,6 +250,7 @@ public class GradeTaskService {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("taskId", job.id);
         out.put("status", job.status);
+        out.put("mode", job.mode);
         out.put("progress", progress(job));
         out.put("queueSize", queue.size());
         out.put("elapsed", (job.doneTime > 0 ? job.doneTime : System.currentTimeMillis()) - job.submitTime);

@@ -25,12 +25,17 @@
           </span>
         </el-form-item>
         <el-form-item>
-          <el-upload :auto-upload="false" :limit="10" multiple accept="image/*"
+          <el-upload ref="uploadRef" :auto-upload="false" :limit="10" multiple accept="image/*"
                      :on-change="onPickFile" :on-remove="onRemoveFile">
             <el-button>选择答题卡扫描件（多页可多选）</el-button>
           </el-upload>
           <div v-if="files.length > 1" class="multi-page-hint">
-            已选 {{ files.length }} 页，将按顺序逐页识别并合并为一条阅卷记录
+            <template v-if="sheetPageCount > 1">
+              已选 {{ files.length }} 页，将按顺序逐页识别；同一位学生的多页自动合并为一条阅卷记录
+            </template>
+            <template v-else>
+              已选 {{ files.length }} 张单页答题卡：每张独立生成一条阅卷记录（每位学生一条）
+            </template>
           </div>
         </el-form-item>
         <el-form-item>
@@ -515,9 +520,16 @@ const papers = ref([]); const paperId = ref(null); const file = ref(null)
 const sheetPageCount = ref(1); const scanPageIdx = ref(0)
 /** 多页答题卡：一次可选多张扫描件，按选择顺序逐页识别并合并到同一条阅卷记录 */
 const files = ref([])
+const uploadRef = ref(null)
+const clearPickedFiles = () => {
+  files.value = []
+  file.value = null
+  uploadRef.value?.clearFiles?.()
+}
 watch(paperId, async pid => {
   scanPageIdx.value = 0
   sheetPageCount.value = 1
+  clearPickedFiles()
   if (!pid) return
   try {
     const d = await http.get('/answer-sheet/list', { params: { paperId: pid, size: 1 } })
@@ -1191,33 +1203,56 @@ async function showMobileResult(id) {
 
 async function doGrade() {
   grading.value = true
+  const list = (files.value.length ? files.value : [file.value]).filter(Boolean)
+  if (!list.length) { grading.value = false; return }
+  const multi = sheetPageCount.value > 1
+  // 多页答题卡：按选择顺序逐页识别，显式传入 pageIndex 套用对应页模板，
+  // 同一学生的后续页传 mergeInto 合并到同一条阅卷记录；页收齐后下一张自动新建。
+  // 单页答题卡：每张单独新建记录，绝不传 mergeInto，避免下一位学生被合并到上一位记录。
+  let current = null
+  let last = null
+  let pageCursor = multi ? Math.min(scanPageIdx.value, sheetPageCount.value - 1) : 0
+  let processed = 0
   try {
-    // 多页答题卡：按选择顺序逐页识别，显式传入 pageIndex 套用对应页模板，
-    // 第 2 页起传 mergeInto 合并到同一条阅卷记录（避免沿用第一页模板判分）。
-    const list = files.value.length ? files.value : [file.value]
-    let merged = null
-    let pageCursor = scanPageIdx.value
     for (const f of list) {
-      if (!f) continue
       const fd = new FormData()
       fd.append('file', f)
-      let url = `/grading/grade?paperId=${paperId.value}&mode=${gradeMode.value}&pageIndex=${pageCursor}`
-      if (merged?.gradeId != null) url += `&mergeInto=${merged.gradeId}`
-      merged = await http.post(url, fd, { headers: { 'Content-Type': 'multipart/form-data' } })
-      pageCursor++
+      let url = `/grading/grade?paperId=${paperId.value}&mode=${gradeMode.value}`
+      if (multi) {
+        if (current?.gradeId != null && current.needNextPage) {
+          url += `&mergeInto=${current.gradeId}&pageIndex=${current.nextPageIndex ?? pageCursor}`
+        } else {
+          if (current != null) pageCursor = scanPageIdx.value
+          url += `&pageIndex=${pageCursor}`
+        }
+      } else {
+        url += '&pageIndex=0'
+      }
+      current = await http.post(url, fd, { headers: { 'Content-Type': 'multipart/form-data' } })
+      last = current
+      processed++
+      if (multi) pageCursor = Math.min(pageCursor + 1, sheetPageCount.value - 1)
     }
-    result.value = merged
+    result.value = last
     resultPageIdx.value = 0
-    ElMessage.success(list.length > 1 ? `阅卷完成（共 ${list.length} 页，${merged.details?.length ?? 0} 题）` : '阅卷完成')
-    if (merged?.needNextPage) {
-      ElMessage.warning(`请继续扫描该生第 ${(merged.nextPageIndex ?? 0) + 1} 页（共 ${merged.pageCount} 页）`)
+    if (!multi && list.length > 1) {
+      ElMessage.success(`阅卷完成：共 ${list.length} 张单页答题卡，已分别生成独立记录`)
+    } else {
+      ElMessage.success(list.length > 1 ? `阅卷完成（共 ${list.length} 页，${last.details?.length ?? 0} 题）` : '阅卷完成')
+    }
+    if (multi && last?.needNextPage) {
+      ElMessage.warning(`请继续扫描该生第 ${(last.nextPageIndex ?? 0) + 1} 页（共 ${last.pageCount} 页）`)
     }
     // 本机刚出的分不再由轮询重复弹出
     if (result.value?.gradeId != null && seenRecordIds) {
       seenRecordIds.add(String(result.value.gradeId))
     }
     loadRecords()
-  } finally { grading.value = false }
+  } finally {
+    // 已上传成功的文件清空，避免再次点击「开始阅卷」重复上传/重复合并
+    if (processed > 0) clearPickedFiles()
+    grading.value = false
+  }
 }
 
 /** 多页答题卡：为当前阅卷记录继续扫描下一页 */
