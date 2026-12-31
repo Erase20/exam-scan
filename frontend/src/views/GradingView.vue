@@ -402,6 +402,23 @@
     <el-dialog v-model="markVisible" width="86%" top="2vh" :title="markData ? `答题卡原图：${markData.name}` : '答题卡原图'">
       <div v-loading="markLoading" class="mark-wrap">
         <template v-if="markData">
+          <div class="mark-student-nav">
+            <el-button size="small" :disabled="markLoading || markNavIndex <= 0" @click="switchMarkStudent(-1)">
+              ← 上一位学生
+            </el-button>
+            <span class="mark-student-pos">
+              <template v-if="markNavList.length && markNavIndex >= 0">第 {{ markNavIndex + 1 }} / {{ markNavList.length }} 位</template>
+              <template v-else>本次考试暂无其他记录</template>
+            </span>
+            <el-button size="small" :disabled="markLoading || markNavIndex < 0 || markNavIndex >= markNavList.length - 1"
+                       @click="switchMarkStudent(1)">
+              下一位学生 →
+            </el-button>
+            <span v-if="markPaperTitle" class="mark-student-exam">考试：{{ markPaperTitle }}</span>
+            <span v-if="markCurrentRow?.studentNo || markCurrentRow?.studentName" class="mark-student-exam">
+              当前：{{ markCurrentRow.studentName || '待确认' }}（{{ markCurrentRow.studentNo || '未识别' }}）
+            </span>
+          </div>
           <div v-if="markData.pages?.length > 1" class="mark-page-nav">
             <el-button size="small" :disabled="markData.pageIdx <= 0" @click="switchMarkPage(-1)">← 上一页</el-button>
             <span>第 {{ markData.pageIdx + 1 }} 页 / 共 {{ markData.pageCount }} 页</span>
@@ -576,18 +593,7 @@ function compareNo(a, b, desc) {
   let c = ka === kb ? 0 : (ka > kb ? 1 : -1)
   return desc ? -c : c
 }
-const filteredRecords = computed(() => {
-  const no = recFilter.no.trim().toLowerCase()
-  const nm = recFilter.name.trim().toLowerCase()
-  const cls = recFilter.className.trim().toLowerCase()
-  const pt = recFilter.paperTitle.trim().toLowerCase()
-  const rows = (records.value || []).filter(r =>
-    (!no || String(r.studentNo || '').toLowerCase().includes(no)) &&
-    (!nm || String(r.studentName || '').toLowerCase().includes(nm)) &&
-    (!cls || String(r.className || '').toLowerCase().includes(cls)) &&
-    (!pt || paperTitleOf(r.paperId).toLowerCase().includes(pt))
-  )
-  const mode = recSort.value
+function sortRecordsByMode(rows, mode) {
   if (mode === 'noAsc' || mode === 'noDesc') {
     return rows.slice().sort((a, b) => compareNo(a, b, mode === 'noDesc'))
   }
@@ -601,6 +607,19 @@ const filteredRecords = computed(() => {
     return rows.slice().sort((a, b) => String(b.createTime || '').localeCompare(String(a.createTime || '')))
   }
   return rows.slice().sort((a, b) => Number(b.id || 0) - Number(a.id || 0))
+}
+const filteredRecords = computed(() => {
+  const no = recFilter.no.trim().toLowerCase()
+  const nm = recFilter.name.trim().toLowerCase()
+  const cls = recFilter.className.trim().toLowerCase()
+  const pt = recFilter.paperTitle.trim().toLowerCase()
+  const rows = (records.value || []).filter(r =>
+    (!no || String(r.studentNo || '').toLowerCase().includes(no)) &&
+    (!nm || String(r.studentName || '').toLowerCase().includes(nm)) &&
+    (!cls || String(r.className || '').toLowerCase().includes(cls)) &&
+    (!pt || paperTitleOf(r.paperId).toLowerCase().includes(pt))
+  )
+  return sortRecordsByMode(rows, recSort.value)
 })
 const recClassOptions = computed(() => {
   const set = new Set((records.value || []).map(r => r.className).filter(c => c && c !== '待确认'))
@@ -742,10 +761,44 @@ function switchMarkPage(delta) {
   d.pageIdx = next
 }
 
-async function openMarkById(gradeId, pageIndex = 0, label = '') {
+// 本次考试（同一试卷）学生导航：按阅卷记录当前排序（默认考号升序）排列，忽略筛选条件覆盖全部学生
+const markNavPaperId = ref(null)
+const markCurrentRow = ref(null)
+const markNavList = computed(() => {
+  const pid = markNavPaperId.value
+  if (!pid) return []
+  const cur = markCurrentRow.value
+  let rows = (records.value || []).filter(r => String(r.paperId) === String(pid))
+  if (cur && !rows.some(r => String(r.id) === String(cur.id))) rows = [...rows, cur]
+  return sortRecordsByMode(rows, recSort.value)
+})
+const markNavIndex = computed(() => {
+  const gid = markData.value?.gradeId
+  if (gid == null) return -1
+  return markNavList.value.findIndex(r => String(r.id) === String(gid))
+})
+const markPaperTitle = computed(() =>
+  markData.value?.paperId ? paperTitleOf(markData.value.paperId) : '')
+function switchMarkStudent(delta) {
+  if (markLoading.value) return
+  const list = markNavList.value
+  const idx = markNavIndex.value
+  const next = idx + delta
+  if (idx < 0 || next < 0 || next >= list.length) return
+  const row = list[next]
+  openMarkById(row.id, 0, `${row.studentName || '待确认'}（${row.studentNo || '考号未识别'}）`, { fromNav: true })
+}
+
+async function openMarkById(gradeId, pageIndex = 0, label = '', opts = {}) {
+  const fromNav = !!opts.fromNav
+  const prevData = markData.value
   markVisible.value = true
   markLoading.value = true
-  markData.value = null
+  if (!fromNav) {
+    markData.value = null
+    markNavPaperId.value = null
+    markCurrentRow.value = null
+  }
   try {
     let d = await http.get(`/grading/${gradeId}?withCellData=false`)
     // 旧记录没有校正图：自动补生成一次（读原图按布局重新透视校正，约 1~3 秒）
@@ -755,12 +808,12 @@ async function openMarkById(gradeId, pageIndex = 0, label = '') {
         d = await http.get(`/grading/${gradeId}?withCellData=false`)
       } catch {
         ElMessage.warning('校正图生成失败（旧记录可能缺少原图或答题卡模板），无法显示对错标记')
-        markVisible.value = false
+        if (fromNav) { markData.value = prevData } else { markVisible.value = false }
         return
       }
       if (!d.normImage) {
         ElMessage.warning('该记录没有原图，无法生成校正图')
-        markVisible.value = false
+        if (fromNav) { markData.value = prevData } else { markVisible.value = false }
         return
       }
     }
@@ -777,6 +830,15 @@ async function openMarkById(gradeId, pageIndex = 0, label = '') {
     const pageCount = d.pageCount || 1
     const pages = d.pages || []
     const pageIdx = Math.max(0, Math.min(pageCount - 1, pageIndex || 0))
+    const pid = d.grade?.paperId || paperId.value
+    markNavPaperId.value = pid != null ? String(pid) : null
+    markCurrentRow.value = {
+      id: gradeId,
+      paperId: pid,
+      studentNo: d.grade?.studentNo || '',
+      studentName: d.grade?.studentName || '待确认',
+      totalScore: d.grade?.totalScore,
+    }
     markData.value = {
       gradeId,
       normImage: markNormImage({ pages, gradeId }, pageIdx),
@@ -787,7 +849,7 @@ async function openMarkById(gradeId, pageIndex = 0, label = '') {
       pageHeight: d.pageHeight || 3508,
       cells: d.cells || [],
       verdictMap,
-      paperId: d.grade?.paperId || paperId.value,
+      paperId: pid,
       name: label || `${d.grade?.studentName || '待确认'}（${d.grade?.studentNo || '考号未识别'}）`,
     }
     // 预加载所有页校正图，翻页时已就绪，避免加载延迟看起来像没切换
@@ -797,7 +859,11 @@ async function openMarkById(gradeId, pageIndex = 0, label = '') {
       im.src = src
     }
   } catch {
-    markVisible.value = false
+    if (fromNav) {
+      markData.value = prevData
+    } else {
+      markVisible.value = false
+    }
   } finally {
     markLoading.value = false
   }
@@ -1617,7 +1683,14 @@ onBeforeUnmount(() => {
 .rec-page-thumb { width: 38px; height: 50px; border-radius: 3px; border: 1px solid #ebeef5; }
 .rec-page-no { position: absolute; right: 0; bottom: 0; background: #409EFF; color: #fff; font-size: 10px; line-height: 1; padding: 1px 3px; border-radius: 2px; }
 
-/* 原图弹窗：页导航 + 各大题得分 */
+/* 原图弹窗：学生导航 + 页导航 + 各大题得分 */
+.mark-student-nav {
+  display: flex; gap: 10px; align-items: center; flex-wrap: wrap;
+  margin-bottom: 10px; padding: 8px 10px; background: #f5f9ff;
+  border: 1px solid #d9ecff; border-radius: 6px;
+}
+.mark-student-pos { font-size: 13px; color: #303133; font-weight: 600; min-width: 110px; text-align: center; }
+.mark-student-exam { font-size: 12px; color: #909399; }
 .mark-page-nav { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
 .mark-body { display: flex; gap: 16px; align-items: flex-start; }
 .mark-sections { min-width: 190px; background: #f8fafc; border: 1px solid #ebeef5; border-radius: 6px; padding: 10px 12px; }
