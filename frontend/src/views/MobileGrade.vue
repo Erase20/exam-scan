@@ -255,6 +255,7 @@ const taskEdit = ref({ taskId: '', studentNo: '', studentName: '', className: ''
 const gradeMode = ref(localStorage.getItem('examGradeMode') || 'fast')
 const saveGradeMode = () => localStorage.setItem('examGradeMode', gradeMode.value)
 let pollTimer = null
+let lastRecId = 0
 
 // 识别不出时的完整截图入口（点缩略图可放大人工辨认）
 const crops = computed(() => {
@@ -312,7 +313,10 @@ watch(curPaperId, pid => {
   mergeIntoId.value = null
   result.value = null
   latestScanId.value = null
+  lastRecId = 0
+  records.value = []
   loadSheetPages(pid)
+  if (pid) loadRecords()
 }, { immediate: true })
 
 const verdictLabel = v => ({ CORRECT: '正确', WRONG: '错误', BLANK: '未作答', MULTI: '多涂', MANUAL: '待人工' }[v] || v)
@@ -575,6 +579,23 @@ async function loadRecords() {
   try {
     const d = await http.get(`/grading/list?paperId=${curPaperId.value}`)
     records.value = d || []
+    lastRecId = Math.max(0, ...(d || []).map(r => Number(r.id) || 0))
+    polling.value = true
+  } catch (e) {}
+}
+
+/** 定时轮询只拉 id 大于上次最大值的新记录，避免每次传输整个列表 */
+async function pollNewRecords() {
+  if (!curPaperId.value) return
+  try {
+    const params = { paperId: curPaperId.value }
+    if (lastRecId) params.afterId = lastRecId
+    const d = await http.get('/grading/list', { params })
+    if (!Array.isArray(d) || !d.length) return
+    lastRecId = Math.max(lastRecId, ...d.map(r => Number(r.id) || 0))
+    const existing = new Set((records.value || []).map(r => String(r.id)))
+    const fresh = d.filter(r => !existing.has(String(r.id)))
+    if (fresh.length) records.value = [...fresh, ...(records.value || [])]
     polling.value = true
   } catch (e) {}
 }
@@ -595,7 +616,7 @@ onMounted(async () => {
   // 刷新/重进页面也要看到仍在队列里的答题卡
   await refreshTasks().catch(() => [])
   if (tasks.value.some(t => t.status === 'PENDING' || t.status === 'PROCESSING')) startTaskPolling()
-  pollTimer = setInterval(() => { if (!document.hidden) loadRecords() }, 3000)   // 实时刷新已提交记录（页面不可见时暂停）
+  pollTimer = setInterval(() => { if (!document.hidden) pollNewRecords() }, 3000)   // 实时刷新已提交记录（增量拉取，页面不可见时暂停）
 })
 
 onBeforeUnmount(() => {

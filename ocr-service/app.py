@@ -26,7 +26,7 @@ import cv2
 import numpy as np
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 from layout import Block, analyze_layout, detect_text_rows, get_ink_mask, reading_order
 from blank import BLANK_TEXT, detect_blank_lines, insert_blanks
@@ -1048,6 +1048,28 @@ def ocr_recognize_enhanced(file: UploadFile = File(...)):
         "text": "\n".join(l["text"] for l in lines),
         "lines": lines,
     }
+
+
+@app.on_event("startup")
+def _warmup_ocr_engine():
+    """启动后预热一次检测+识别+增强模型，避免服务重启后首张答题卡 OCR 明显变慢。"""
+    try:
+        t0 = time.time()
+        warm = Image.new("RGB", (720, 160), (255, 255, 255))
+        draw = ImageDraw.Draw(warm)
+        try:
+            font = ImageFont.truetype("/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc", 44)
+        except Exception:
+            font = ImageFont.load_default()
+        draw.text((30, 45), "ID 12345 67890", fill=(20, 20, 20), font=font)
+        arr = cv2.cvtColor(np.array(warm), cv2.COLOR_RGB2BGR)
+        engine.recognize(arr)
+        enh, _ = _enhance(arr)
+        if enh is not None and enh.size:
+            engine.recognize(enh)
+        log.info("OCR 引擎预热完成 %.2fs", time.time() - t0)
+    except Exception as e:  # noqa: BLE001
+        log.warning("OCR 引擎预热失败: %s", e)
 
 
 if __name__ == "__main__":

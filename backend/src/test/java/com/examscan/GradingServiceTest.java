@@ -194,6 +194,23 @@ class GradingServiceTest {
     }
 
     @Test
+    void incrementalListAndDetailOmitHeavyFields() throws Exception {
+        Fixture f = fixture("incremental");
+        List<GradeSheet> all = gradingService.list(f.paper.getId());
+        assertThat(all).hasSize(1);
+        assertThat(gradingService.list(f.paper.getId(), f.grade.getId() - 1)).hasSize(1);
+        assertThat(gradingService.list(f.paper.getId(), f.grade.getId())).isEmpty();
+
+        Map<String, Object> detail = gradingService.detail(f.grade.getId());
+        GradeSheet grade = (GradeSheet) detail.get("grade");
+        assertThat(grade.getDetailJson()).isNull();
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> details = (List<Map<String, Object>>) detail.get("details");
+        assertThat(details).hasSize(2);
+        assertThat(details).allSatisfy(d -> assertThat(d).doesNotContainKey("cellData"));
+    }
+
+    @Test
     void statsAndWrongQuestionsAggregateCorrectly() throws Exception {
         Fixture f = fixture("stats");
         Map<String, Object> score = new HashMap<>();

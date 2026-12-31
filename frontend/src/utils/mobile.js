@@ -4,8 +4,8 @@ export function isMobile() {
   return window.innerWidth <= 768
 }
 
-/** 手机拍摄/截图压缩：最长边 maxSide，JPEG 质量 0.85（约 8MB 压到 500KB 内） */
-export function compressImage(file, maxSide = 2000) {
+/** 手机拍摄/截图压缩：最长边 maxSide，JPEG 质量 quality（默认 0.85，约 8MB 压到 500KB 内） */
+export function compressImage(file, maxSide = 2000, quality = 0.85) {
   return new Promise((resolve, reject) => {
     // 部分安卓浏览器（百度/QQ等）拍照返回的 File 无 MIME 类型，<img> 解码不了：
     // 统一包装成标准 image/jpeg 的 Blob，预览与压缩都能用
@@ -31,7 +31,7 @@ export function compressImage(file, maxSide = 2000) {
       c.height = Math.max(1, Math.round(img.naturalHeight * scale))
       c.getContext('2d').drawImage(img, 0, 0, c.width, c.height)
       c.toBlob(b => (b ? resolve(new File([b], 'photo.jpg', { type: 'image/jpeg' }))
-                        : resolve(file)), 'image/jpeg', 0.85)
+                        : resolve(file)), 'image/jpeg', quality)
     }
     const onFailLoad = () => {
       // 浏览器能识别就原图直传（压缩失败不影响主流程）；识别不了多为 HEIC 格式

@@ -931,9 +931,19 @@ public class GradingService {
     }
 
     public List<GradeSheet> list(Long paperId) {
+        return list(paperId, null);
+    }
+
+    /**
+     * 阅卷记录列表（不含 detailJson）；afterId 非空时只返回 id 大于它的新记录，供前端轮询增量刷新。
+     */
+    public List<GradeSheet> list(Long paperId, Long afterId) {
         LambdaQueryWrapper<GradeSheet> w = new LambdaQueryWrapper<>();
         if (paperId != null) {
             w.eq(GradeSheet::getPaperId, paperId);
+        }
+        if (afterId != null) {
+            w.gt(GradeSheet::getId, afterId);
         }
         // 列表不需要逐题明细（detailJson 体积占比最大），仅取列表字段
         w.select(GradeSheet::getId, GradeSheet::getSheetId, GradeSheet::getPaperId,
@@ -956,15 +966,14 @@ public class GradingService {
         return list;
     }
 
-    /** 阅卷结果详情（含逐题明细） */
+    /** 阅卷结果详情（含逐题明细，切图按 URL 按需加载，不再内联 base64） */
     public Map<String, Object> detail(Long gradeId) {
-        return detail(gradeId, true);
+        return detail(gradeId, false);
     }
 
     /**
-     * 阅卷详情；withCellData=false 时跳过每题作答区切图的 base64 内联，
-     * 供「查看答题卡原图」弹窗使用（该弹窗只用到 cells/verdict/pages，不需切图），
-     * 可将响应体积从数百 KB 降到几 KB，显著加快出图。
+     * 阅卷详情；默认不内联每题作答区切图（前端用 cellCrop URL 按需加载），
+     * withCellData=true 仅用于兼容旧调用方；响应中不回传 detailJson 原始字符串。
      */
     public Map<String, Object> detail(Long gradeId, boolean withCellData) {
         GradeSheet gs = gradeSheetMapper.selectById(gradeId);
@@ -1020,6 +1029,8 @@ public class GradingService {
         } catch (Exception e) {
             out.put("details", List.of());
         }
+        // detailJson 原始字符串不再随详情下发（前端只用解析后的 details），显著减小响应体积
+        gs.setDetailJson(null);
         // 多页答题卡：逐页原图/校正图与各大题得分，供阅卷记录导航查看
         AnswerSheet sheet = sheetMapper.selectAnyById(gs.getSheetId());
         if (sheet == null && gs.getPaperId() != null) {

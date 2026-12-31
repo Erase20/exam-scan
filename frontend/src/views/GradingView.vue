@@ -512,6 +512,7 @@ import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, nextTick } 
 import { useRoute, useRouter } from 'vue-router'
 import QRCode from 'qrcode'
 import http, { Q_TYPE_LABELS } from '../api'
+import { compressImage } from '../utils/mobile'
 
 const route = useRoute(); const router = useRouter()
 const papers = ref([]); const paperId = ref(null); const file = ref(null)
@@ -871,12 +872,7 @@ function loadHintCrop(d) {
   const seq = ++hintCropSeq
   hintCropUrl.value = ''
   hintCropFailed.value = false
-  // 详情接口已随题目带回切图 data URL，优先使用，避免跳题时再次请求图片造成空白
-  if (d?.cellData) {
-    hintCropUrl.value = d.cellData
-    hintCropLoading.value = false
-    return
-  }
+  // 切图按 URL 按需加载（详情接口不再内联 base64），预加载完成后再显示避免空白
   const url = d?.cellCrop || (result.value?.gradeId && d?.paperItemId
     ? `/api/grading/${result.value.gradeId}/cell/${d.paperItemId}` : '')
   hintCropLoading.value = !!url
@@ -1146,6 +1142,7 @@ async function renderQr() {
 function startMobilePoll() {
   renderQr()
   seenIds = null
+  mobileLastId = 0
   mobileCount.value = 0
   mobileTimer = setInterval(() => { if (!document.hidden) mobilePoll() }, 3000)
   mobilePoll()
@@ -1156,23 +1153,32 @@ function stopMobilePoll() {
   mobileTimer = null
 }
 
-/** 轮询本试卷阅卷记录：手机端每提交一张，这里立刻拉详情展示 */
+let mobileLastId = 0
+
+/** 轮询本试卷阅卷记录（增量）：手机端每提交一张，这里立刻拉详情展示 */
 async function mobilePoll() {
   if (!paperId.value) return
   try {
-    const list = await http.get(`/grading/list?paperId=${paperId.value}`)
+    const params = { paperId: paperId.value }
+    if (seenIds !== null && mobileLastId) params.afterId = mobileLastId
+    const list = await http.get('/grading/list', { params })
+    if (!Array.isArray(list)) return
     if (seenIds === null) {
-      seenIds = new Set((list || []).map(r => r.id))
+      seenIds = new Set(list.map(r => r.id))
+      mobileLastId = Math.max(0, ...list.map(r => Number(r.id) || 0))
       mobileCount.value = seenIds.size
       return
     }
-    const fresh = (list || []).filter(r => !seenIds.has(r.id)).sort((a, b) => a.id - b.id)
+    if (!list.length) return
+    mobileLastId = Math.max(mobileLastId, ...list.map(r => Number(r.id) || 0))
+    const fresh = list.filter(r => !seenIds.has(r.id)).sort((a, b) => Number(a.id) - Number(b.id))
     for (const r of fresh) {
       seenIds.add(r.id)
+      if (seenRecordIds) seenRecordIds.add(String(r.id))
       mobileCount.value = seenIds.size
       await showMobileResult(r.id)
     }
-    loadRecords()
+    if (fresh.length) await loadRecords()
   } catch (e) {}
 }
 
@@ -1214,8 +1220,9 @@ async function doGrade() {
   let processed = 0
   try {
     for (const f of list) {
+      const uploadFile = await compressImage(f, 2400, 0.9).catch(() => f)
       const fd = new FormData()
-      fd.append('file', f)
+      fd.append('file', uploadFile)
       let url = `/grading/grade?paperId=${paperId.value}&mode=${gradeMode.value}`
       if (multi) {
         if (current?.gradeId != null && current.needNextPage) {
@@ -1260,8 +1267,9 @@ async function onNextPageFile(f) {
   if (!raw || !result.value?.gradeId) return
   grading.value = true
   try {
+    const uploadFile = await compressImage(raw, 2400, 0.9).catch(() => raw)
     const fd = new FormData()
-    fd.append('file', raw)
+    fd.append('file', uploadFile)
     const nextIdx = result.value.nextPageIndex ?? 0
     const url = `/grading/grade?paperId=${paperId.value}&mode=${gradeMode.value}` +
       `&mergeInto=${result.value.gradeId}&pageIndex=${nextIdx}`
@@ -1320,9 +1328,12 @@ async function delRecordsBatch() {
 }
 
 let seenRecordIds = null   // 已展示过的记录，用于发现新记录（含手机提交）后自动弹出结果
+let lastMaxRecordId = 0
+let pollTick = 0
 
 async function loadRecords() {
   const list = await http.get('/grading/list').catch(() => [])
+  lastMaxRecordId = Math.max(0, ...(list || []).map(r => Number(r.id) || 0))
   // 按 id 合并：本地改了考号但还没确认的行，轮询时保留本地值，避免被服务器旧值打回
   const old = new Map((records.value || []).map(r => [r.id, r]))
   records.value = (list || []).map(s => {
@@ -1338,6 +1349,34 @@ async function loadRecords() {
     return
   }
   const fresh = (list || [])
+    .filter(r => !seenRecordIds.has(String(r.id)))
+    .sort((a, b) => Number(a.id) - Number(b.id))
+  for (const r of fresh) {
+    seenRecordIds.add(String(r.id))
+    await showMobileResult(r.id)
+  }
+}
+
+/** 轮询刷新：仅拉取 id 大于上次最大值的增量记录；约每分钟做一次全量刷新兜底同步其他端修改 */
+async function pollRecords() {
+  if (++pollTick % 12 === 0) {
+    await loadRecords()
+    return
+  }
+  const params = lastMaxRecordId ? { afterId: lastMaxRecordId } : {}
+  const list = await http.get('/grading/list', { params }).catch(() => [])
+  if (!Array.isArray(list) || !list.length) return
+  lastMaxRecordId = Math.max(lastMaxRecordId, ...list.map(r => Number(r.id) || 0))
+  const existing = new Set((records.value || []).map(r => String(r.id)))
+  const freshRows = list.filter(r => !existing.has(String(r.id)))
+  if (freshRows.length) {
+    records.value = [...freshRows, ...(records.value || [])]
+  }
+  if (seenRecordIds === null) {
+    seenRecordIds = new Set((records.value || []).map(r => String(r.id)))
+    return
+  }
+  const fresh = list
     .filter(r => !seenRecordIds.has(String(r.id)))
     .sort((a, b) => Number(a.id) - Number(b.id))
   for (const r of fresh) {
@@ -1484,7 +1523,7 @@ onMounted(async () => {
   window.addEventListener('scroll', repositionHint, true)   // 捕获所有滚动容器，提示条跟随焦点行
   window.addEventListener('resize', repositionHint)
   // 阅卷记录常驻自动刷新：手机拍照提交后，即使二维码弹窗已关闭也能看到新记录
-  recTimer = setInterval(() => { if (!mobileDlg.value && !document.hidden) loadRecords() }, 5000)
+  recTimer = setInterval(() => { if (!mobileDlg.value && !document.hidden) pollRecords() }, 5000)
 })
 
 onBeforeUnmount(() => {

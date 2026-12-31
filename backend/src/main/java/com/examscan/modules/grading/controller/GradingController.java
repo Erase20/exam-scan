@@ -79,8 +79,9 @@ public class GradingController {
     }
 
     @GetMapping("/list")
-    public R<List<GradeSheet>> list(@RequestParam(required = false) Long paperId) {
-        return R.ok(service.list(paperId));
+    public R<List<GradeSheet>> list(@RequestParam(required = false) Long paperId,
+                                    @RequestParam(required = false) Long afterId) {
+        return R.ok(service.list(paperId, afterId));
     }
 
     /**
@@ -97,7 +98,7 @@ public class GradingController {
 
     @GetMapping("/{id}")
     public R<Map<String, Object>> detail(@PathVariable Long id,
-                                         @RequestParam(defaultValue = "true") boolean withCellData) {
+                                         @RequestParam(defaultValue = "false") boolean withCellData) {
         return R.ok(service.detail(id, withCellData));
     }
 
