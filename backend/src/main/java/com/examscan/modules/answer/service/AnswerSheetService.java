@@ -4,13 +4,16 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.examscan.common.BizException;
 import com.examscan.modules.answer.dto.AnswerSetRequest;
+import com.examscan.modules.answer.dto.CustomSheetRequest;
 import com.examscan.modules.answer.entity.AnswerSheet;
 import com.examscan.modules.answer.mapper.AnswerSheetMapper;
 import com.examscan.modules.grading.service.GradingService;
 import com.examscan.modules.paper.entity.Paper;
 import com.examscan.modules.paper.entity.PaperItem;
+import com.examscan.modules.paper.entity.PaperSection;
 import com.examscan.modules.paper.mapper.PaperItemMapper;
 import com.examscan.modules.paper.mapper.PaperMapper;
+import com.examscan.modules.paper.mapper.PaperSectionMapper;
 import com.examscan.modules.question.entity.Question;
 import com.examscan.modules.question.mapper.QuestionMapper;
 import com.fasterxml.jackson.core.type.TypeReference;
@@ -55,9 +58,13 @@ public class AnswerSheetService {
     private final AnswerSheetMapper sheetMapper;
     private final PaperMapper paperMapper;
     private final PaperItemMapper itemMapper;
+    private final PaperSectionMapper sectionMapper;
     private final QuestionMapper questionMapper;
     private final GradingService gradingService;
     private final ObjectMapper json = new ObjectMapper();
+
+    /** 自定义答题卡背后隐藏试卷的类型标记（不在试卷管理中展示，仅供阅卷/统计复用） */
+    public static final String CUSTOM_PAPER_TYPE = "CUSTOM_SHEET";
 
     // A4 @ 300dpi
     public static final int PAGE_W = 2480;
@@ -86,6 +93,28 @@ public class AnswerSheetService {
         if (items.isEmpty()) {
             throw new BizException("试卷没有题目，无法生成答题卡");
         }
+        return buildLayoutForItems(paperId, items, null, 0);
+    }
+
+    /**
+     * 由试卷题目（或自定义答题卡的占位题目明细）构建布局。
+     *
+     * @param customSections 非空表示自定义答题卡：保存大题配置、标记 custom 并应用自定义大小
+     * @param minPages       自定义答题卡的最少页数（0 表示按内容自动）
+     */
+    private Map<String, Object> buildLayoutForItems(Long paperId, List<PaperItem> items,
+                                                    List<Map<String, Object>> customSections,
+                                                    int minPages) {
+        if (items == null || items.isEmpty()) {
+            throw new BizException("试卷没有题目，无法生成答题卡");
+        }
+        boolean custom = customSections != null;
+        Map<Integer, Map<String, Object>> styles = new LinkedHashMap<>();
+        if (custom) {
+            for (int i = 0; i < customSections.size(); i++) {
+                styles.put(i + 1, customSections.get(i));
+            }
+        }
 
         // 题号以试卷为准：试卷里是「一、选择题 1. 2. 3.」，答题卡上也必须是同样的编号。
         // 题库里的 qNo 是原卷题号（换个组卷就对不上），不能直接拿来用。
@@ -103,7 +132,8 @@ public class AnswerSheetService {
         }
 
         Map<Long, Question> qMap = new HashMap<>();
-        List<Long> qids = items.stream().map(PaperItem::getQuestionId).distinct().collect(Collectors.toList());
+        List<Long> qids = items.stream().map(PaperItem::getQuestionId)
+                .filter(id -> id != null && id > 0).distinct().collect(Collectors.toList());
         if (!qids.isEmpty()) {
             for (Question q : questionMapper.selectBatchIds(qids)) {
                 qMap.put(q.getId(), q);
@@ -123,6 +153,11 @@ public class AnswerSheetService {
         layout.put("pageHeight", PAGE_H);
         layout.put("dpi", 300);
         layout.put("paperId", paperId);
+        if (custom) {
+            layout.put("custom", true);
+            layout.put("minPages", Math.max(1, minPages));
+            layout.put("config", customSections);
+        }
 
         // 四角定位标记
         layout.put("markers", List.of(
@@ -172,9 +207,9 @@ public class AnswerSheetService {
         // 「判断、选择、填空、解答」，与「一、填空 二、判断 三、选择…」的标准顺序冲突。
         // 两遍排版：先按舒适密度排；若「末页内容偏少」（近乎空白页），
         // 再用紧凑密度重排——只有真正省出一页时才采用紧凑版。
-        Map<String, Object> body = buildBody(bySection, noInSection, seqOfItem, false);
+        Map<String, Object> body = buildBody(bySection, noInSection, seqOfItem, false, styles);
         if ((int) body.get("pageCount") > 1 && (double) body.get("lastPageUsed") < 0.85) {
-            Map<String, Object> denseBody = buildBody(bySection, noInSection, seqOfItem, true);
+            Map<String, Object> denseBody = buildBody(bySection, noInSection, seqOfItem, true, styles);
             // 紧凑版要么少一页，要么同页数但末页利用率更高（消除接近空白的末页），才采用
             boolean fewerPages = (int) denseBody.get("pageCount") < (int) body.get("pageCount");
             boolean betterPacked = (int) denseBody.get("pageCount") == (int) body.get("pageCount")
@@ -189,10 +224,10 @@ public class AnswerSheetService {
         layout.put("cells", body.get("cells"));
         layout.put("sectionHeaders", body.get("sectionHeaders"));
 
-        int pageCount = (int) body.get("pageCount");
+        int pageCount = Math.max((int) body.get("pageCount"), custom ? Math.max(1, minPages) : 1);
         layout.put("pageCount", pageCount);
-        log.info("答题卡布局完成: paperId={}, 页数={}, 客观题 {} 道, 主观题 {} 道",
-                paperId, pageCount, objective.size(), subjective.size());
+        log.info("答题卡布局完成: paperId={}, 页数={}, 客观题 {} 道, 主观题 {} 道{}",
+                paperId, pageCount, objective.size(), subjective.size(), custom ? "（自定义）" : "");
         return layout;
     }
 
@@ -225,6 +260,36 @@ public class AnswerSheetService {
     public AnswerSheet regenerate(Long sheetId) {
         AnswerSheet sheet = get(sheetId);
         Map<String, Object> oldLayout = readLayout(sheet.getLayoutJson());
+        if (isCustomLayout(oldLayout)) {
+            List<Map<String, Object>> cfg = customSectionsOf(oldLayout, sheet.getPaperId());
+            int minPages = asInt(oldLayout.get("minPages"), 1);
+            Paper paper = sheet.getPaperId() == null ? null : paperMapper.selectById(sheet.getPaperId());
+            if (paper == null) {
+                throw new BizException("答题卡关联信息缺失，无法重新排版");
+            }
+            List<PaperItem> items = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
+                    .eq(PaperItem::getPaperId, paper.getId())
+                    .orderByAsc(PaperItem::getSectionNo)
+                    .orderByAsc(PaperItem::getSortNo));
+            if (items.isEmpty()) {
+                saveCustomItems(paper.getId(), cfg, null);
+                items = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
+                        .eq(PaperItem::getPaperId, paper.getId())
+                        .orderByAsc(PaperItem::getSectionNo)
+                        .orderByAsc(PaperItem::getSortNo));
+            }
+            Map<String, Object> layout = buildLayoutForItems(paper.getId(), items, cfg, minPages);
+            applyPreservedAnswers(layout, answersBySectionCell(oldLayout));
+            try {
+                sheet.setLayoutJson(json.writeValueAsString(layout));
+            } catch (Exception e) {
+                throw new BizException("布局序列化失败");
+            }
+            sheet.setPageCount(Math.max(1, (int) layout.get("pageCount")));
+            sheetMapper.updateById(sheet);
+            log.info("自定义答题卡重新排版完成: id={}, 页数={}", sheetId, sheet.getPageCount());
+            return sheet;
+        }
         Map<String, Object> layout = buildLayout(sheet.getPaperId());
 
         Map<Long, String> answers = new LinkedHashMap<>();
@@ -252,6 +317,399 @@ public class AnswerSheetService {
         return sheet;
     }
 
+    /** 新建自定义答题卡：自动创建隐藏试卷承载大题/小题分值，供阅卷、统计与设答案复用 */
+    @Transactional(rollbackFor = Exception.class)
+    public AnswerSheet createCustom(CustomSheetRequest req) {
+        if (req == null) {
+            throw new BizException("缺少答题卡配置");
+        }
+        String title = normalizeCustomTitle(req.getTitle());
+        List<Map<String, Object>> cfg = normalizeCustomSections(req.getSections());
+        int minPages = normalizeMinPages(req.getPageCount());
+
+        Paper paper = new Paper();
+        paper.setTitle(title);
+        paper.setPaperType(CUSTOM_PAPER_TYPE);
+        paper.setStatus("CUSTOM");
+        paper.setDuration(0);
+        applyPaperTotals(paper, cfg);
+        paper.setDeleted(0);
+        try {
+            paper.setConfigJson(json.writeValueAsString(cfg));
+        } catch (Exception e) {
+            paper.setConfigJson(null);
+        }
+        paperMapper.insert(paper);
+
+        saveCustomSections(paper.getId(), cfg);
+        saveCustomItems(paper.getId(), cfg, null);
+        List<PaperItem> items = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
+                .eq(PaperItem::getPaperId, paper.getId())
+                .orderByAsc(PaperItem::getSectionNo)
+                .orderByAsc(PaperItem::getSortNo));
+        Map<String, Object> layout = buildLayoutForItems(paper.getId(), items, cfg, minPages);
+
+        AnswerSheet sheet = new AnswerSheet();
+        sheet.setPaperId(paper.getId());
+        sheet.setTitle(title);
+        sheet.setPageCount(Math.max(1, (int) layout.get("pageCount")));
+        sheet.setMarkerCount(4);
+        sheet.setDeleted(0);
+        try {
+            sheet.setLayoutJson(json.writeValueAsString(layout));
+        } catch (Exception e) {
+            throw new BizException("布局序列化失败");
+        }
+        sheetMapper.insert(sheet);
+        sheet.setCustom(true);
+        log.info("自定义答题卡创建完成: id={}, paperId={}, 页数={}", sheet.getId(), paper.getId(), sheet.getPageCount());
+        return sheet;
+    }
+
+    /** 编辑自定义答题卡：可改标题、大题顺序/数量/分数/大小与页数，已有标准答案按大题名+题号保留 */
+    @Transactional(rollbackFor = Exception.class)
+    public AnswerSheet updateCustom(Long sheetId, CustomSheetRequest req) {
+        if (req == null) {
+            throw new BizException("缺少答题卡配置");
+        }
+        AnswerSheet sheet = get(sheetId);
+        Map<String, Object> oldLayout = readLayout(sheet.getLayoutJson());
+        if (!isCustomLayout(oldLayout)) {
+            throw new BizException("该答题卡不是自定义答题卡，无法编辑配置");
+        }
+        String title = normalizeCustomTitle(req.getTitle());
+        List<Map<String, Object>> cfg = normalizeCustomSections(req.getSections());
+        int minPages = normalizeMinPages(req.getPageCount());
+        Map<String, String> oldAnswers = answersBySectionCell(oldLayout);
+
+        Paper paper = sheet.getPaperId() == null ? null : paperMapper.selectById(sheet.getPaperId());
+        if (paper == null) {
+            paper = new Paper();
+            paper.setTitle(title);
+            paper.setPaperType(CUSTOM_PAPER_TYPE);
+            paper.setStatus("CUSTOM");
+            paper.setDuration(0);
+            applyPaperTotals(paper, cfg);
+            paper.setDeleted(0);
+            try {
+                paper.setConfigJson(json.writeValueAsString(cfg));
+            } catch (Exception ignored) {
+            }
+            paperMapper.insert(paper);
+            sheet.setPaperId(paper.getId());
+        } else {
+            paper.setTitle(title);
+            applyPaperTotals(paper, cfg);
+            try {
+                paper.setConfigJson(json.writeValueAsString(cfg));
+            } catch (Exception ignored) {
+            }
+            paperMapper.updateById(paper);
+        }
+
+        saveCustomSections(paper.getId(), cfg);
+        Map<String, PaperItem> reuse = new HashMap<>();
+        for (PaperItem old : itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
+                .eq(PaperItem::getPaperId, paper.getId()))) {
+            if (old.getSectionNo() != null && old.getSortNo() != null) {
+                reuse.put(old.getSectionNo() + "|" + old.getSortNo(), old);
+            }
+        }
+        saveCustomItems(paper.getId(), cfg, reuse);
+        List<PaperItem> items = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
+                .eq(PaperItem::getPaperId, paper.getId())
+                .orderByAsc(PaperItem::getSectionNo)
+                .orderByAsc(PaperItem::getSortNo));
+        Map<String, Object> layout = buildLayoutForItems(paper.getId(), items, cfg, minPages);
+        applyPreservedAnswers(layout, oldAnswers);
+
+        sheet.setTitle(title);
+        sheet.setPageCount(Math.max(1, (int) layout.get("pageCount")));
+        sheet.setMarkerCount(4);
+        try {
+            sheet.setLayoutJson(json.writeValueAsString(layout));
+        } catch (Exception e) {
+            throw new BizException("布局序列化失败");
+        }
+        sheetMapper.updateById(sheet);
+        log.info("自定义答题卡更新完成: id={}, 页数={}", sheetId, sheet.getPageCount());
+        return sheet;
+    }
+
+    /** 读取自定义答题卡的配置，供编辑弹窗回填 */
+    public Map<String, Object> customConfig(Long sheetId) {
+        AnswerSheet sheet = get(sheetId);
+        Map<String, Object> layout = readLayout(sheet.getLayoutJson());
+        if (!isCustomLayout(layout)) {
+            throw new BizException("该答题卡不是自定义答题卡");
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("id", sheet.getId());
+        out.put("title", sheet.getTitle());
+        out.put("paperId", sheet.getPaperId());
+        out.put("pageCount", layout.getOrDefault("pageCount", 1));
+        out.put("minPages", asInt(layout.get("minPages"), 1));
+        out.put("sections", customSectionsOf(layout, sheet.getPaperId()));
+        return out;
+    }
+
+    private String normalizeCustomTitle(String raw) {
+        String t = raw == null ? "" : raw.trim();
+        if (t.isEmpty()) {
+            t = "自定义答题卡";
+        }
+        if (t.length() > 100) {
+            throw new BizException("答题卡标题不能超过 100 字");
+        }
+        return t;
+    }
+
+    private static int normalizeMinPages(Integer raw) {
+        int n = raw == null ? 1 : raw;
+        if (n < 1) n = 1;
+        if (n > 64) throw new BizException("页数不能超过 64 页");
+        return n;
+    }
+
+    /** 校验并规范化大题配置：题型来自题型字典，小题数量/分数合法，自动汇总总分 */
+    private List<Map<String, Object>> normalizeCustomSections(List<CustomSheetRequest.Section> sections) {
+        if (sections == null || sections.isEmpty()) {
+            throw new BizException("请至少添加一个大题");
+        }
+        if (sections.size() > 30) {
+            throw new BizException("大题数量不能超过 30 个");
+        }
+        List<Map<String, Object>> out = new ArrayList<>();
+        int totalCount = 0;
+        for (int i = 0; i < sections.size(); i++) {
+            CustomSheetRequest.Section s = sections.get(i);
+            if (s == null) {
+                continue;
+            }
+            String qType = s.getQType() == null ? "" : s.getQType().trim();
+            if (qType.isEmpty() || qType.length() > 40) {
+                throw new BizException("第 " + (i + 1) + " 个大题的题型未选择");
+            }
+            int count = s.getCount() == null ? 0 : s.getCount();
+            if (count < 1 || count > 300) {
+                throw new BizException("第 " + (i + 1) + " 个大题的小题数量需在 1~300 之间");
+            }
+            BigDecimal score = s.getScore();
+            if (score == null || score.compareTo(BigDecimal.ZERO) <= 0) {
+                throw new BizException("第 " + (i + 1) + " 个大题的每题分数必须大于 0");
+            }
+            if (score.compareTo(BigDecimal.valueOf(1000)) > 0) {
+                throw new BizException("第 " + (i + 1) + " 个大题的每题分数过大");
+            }
+            score = score.stripTrailingZeros();
+            if (score.scale() < 0) score = score.setScale(0);
+            totalCount += count;
+            if (totalCount > 3000) {
+                throw new BizException("小题总数不能超过 3000");
+            }
+            String name = s.getSectionName() == null ? "" : s.getSectionName().trim();
+            if (name.isEmpty()) {
+                name = defaultSectionName(qType);
+            }
+            if (name.length() > 100) name = name.substring(0, 100);
+            boolean customSize = Boolean.TRUE.equals(s.getCustomSize());
+            Integer size = null;
+            if (customSize) {
+                int raw = s.getSize() == null ? 0 : s.getSize();
+                boolean bubble = "CHOICE".equals(qType) || "JUDGE".equals(qType);
+                int max = bubble ? ("JUDGE".equals(qType) ? 10 : 8) : 40;
+                if (raw < 1) raw = 1;
+                if (raw > max) raw = max;
+                size = raw;
+            }
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("sectionName", name);
+            m.put("qType", qType);
+            m.put("count", count);
+            m.put("score", score);
+            m.put("customSize", customSize);
+            m.put("size", size);
+            out.add(m);
+        }
+        if (out.isEmpty()) {
+            throw new BizException("请至少添加一个大题");
+        }
+        return out;
+    }
+
+    private static String defaultSectionName(String qType) {
+        return switch (qType) {
+            case "FILL" -> "填空题";
+            case "JUDGE" -> "判断题";
+            case "CHOICE" -> "选择题";
+            case "ANSWER" -> "解答题";
+            case "EXPERIMENT" -> "实验探究题";
+            case "DRAW" -> "作图题";
+            case "CALC" -> "计算题";
+            default -> "其他";
+        };
+    }
+
+    private void applyPaperTotals(Paper paper, List<Map<String, Object>> cfg) {
+        BigDecimal total = BigDecimal.ZERO;
+        int count = 0;
+        for (Map<String, Object> s : cfg) {
+            int c = asInt(s.get("count"), 0);
+            BigDecimal score = asScore(s.get("score"));
+            total = total.add(score.multiply(BigDecimal.valueOf(c)));
+            count += c;
+        }
+        paper.setTotalScore(total);
+        paper.setQuestionCount(count);
+    }
+
+    private void saveCustomSections(Long paperId, List<Map<String, Object>> cfg) {
+        sectionMapper.delete(new LambdaQueryWrapper<PaperSection>().eq(PaperSection::getPaperId, paperId));
+        int no = 0;
+        for (Map<String, Object> s : cfg) {
+            no++;
+            PaperSection ps = new PaperSection();
+            ps.setPaperId(paperId);
+            ps.setSectionNo(no);
+            ps.setSectionName(String.valueOf(s.get("sectionName")));
+            ps.setQType(String.valueOf(s.get("qType")));
+            sectionMapper.insert(ps);
+        }
+    }
+
+    /** 为自定义答题卡写入占位小题明细：question_id=0 不关联题库，标准答案保存在布局中 */
+    private void saveCustomItems(Long paperId, List<Map<String, Object>> cfg, Map<String, PaperItem> reuse) {
+        if (reuse == null) reuse = new HashMap<>();
+        Set<Long> kept = new HashSet<>();
+        int sectionNo = 0;
+        for (Map<String, Object> s : cfg) {
+            sectionNo++;
+            int count = asInt(s.get("count"), 0);
+            String name = String.valueOf(s.get("sectionName"));
+            String qType = String.valueOf(s.get("qType"));
+            BigDecimal score = asScore(s.get("score"));
+            for (int i = 1; i <= count; i++) {
+                PaperItem it = reuse.get(sectionNo + "|" + i);
+                boolean isNew = it == null;
+                if (isNew) {
+                    it = new PaperItem();
+                    it.setPaperId(paperId);
+                }
+                it.setQuestionId(0L);
+                it.setSectionNo(sectionNo);
+                it.setSectionName(name);
+                it.setQType(qType);
+                it.setSortNo(i);
+                it.setScore(score);
+                if (isNew) {
+                    itemMapper.insert(it);
+                } else {
+                    itemMapper.updateById(it);
+                    if (it.getOptionOrder() != null) {
+                        itemMapper.update(null, new com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper<PaperItem>()
+                                .eq(PaperItem::getId, it.getId())
+                                .set(PaperItem::getOptionOrder, null));
+                    }
+                }
+                kept.add(it.getId());
+            }
+        }
+        List<PaperItem> olds = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
+                .eq(PaperItem::getPaperId, paperId));
+        for (PaperItem old : olds) {
+            if (old.getId() != null && !kept.contains(old.getId())) {
+                itemMapper.deleteById(old.getId());
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<Map<String, Object>> customSectionsOf(Map<String, Object> layout, Long paperId) {
+        Object raw = layout.get("config");
+        List<Map<String, Object>> out = new ArrayList<>();
+        if (raw instanceof List<?> list) {
+            for (Object o : list) {
+                if (o instanceof Map<?, ?> m) {
+                    out.add(new LinkedHashMap<>((Map<String, Object>) m));
+                }
+            }
+        }
+        return out;
+    }
+
+    private static Map<String, String> answersBySectionCell(Map<String, Object> layout) {
+        Map<String, String> out = new LinkedHashMap<>();
+        for (Map<String, Object> c : collectCells(layout)) {
+            Object ans = c.get("answer");
+            if (ans == null || String.valueOf(ans).isBlank()) {
+                continue;
+            }
+            out.put(cellAnswerKey(c), String.valueOf(ans));
+        }
+        return out;
+    }
+
+    private static String cellAnswerKey(Map<String, Object> c) {
+        return String.valueOf(c.get("sectionName")) + "#" + String.valueOf(c.get("qNo"));
+    }
+
+    private static void applyPreservedAnswers(Map<String, Object> layout, Map<String, String> answers) {
+        if (answers == null || answers.isEmpty()) {
+            return;
+        }
+        for (Map<String, Object> c : collectCells(layout)) {
+            String ans = answers.get(cellAnswerKey(c));
+            if (ans != null && !ans.isBlank()) {
+                c.put("answer", ans);
+            }
+        }
+    }
+
+    private static boolean isCustomLayout(Map<String, Object> layout) {
+        return layout != null && Boolean.TRUE.equals(layout.get("custom"));
+    }
+
+    private static int asInt(Object o, int def) {
+        if (o instanceof Number n) return n.intValue();
+        try {
+            return Integer.parseInt(String.valueOf(o));
+        } catch (Exception e) {
+            return def;
+        }
+    }
+
+    private static BigDecimal asScore(Object o) {
+        if (o == null) return BigDecimal.ZERO;
+        if (o instanceof BigDecimal bd) return bd;
+        try {
+            return new BigDecimal(String.valueOf(o));
+        } catch (Exception e) {
+            return BigDecimal.ZERO;
+        }
+    }
+
+    /** 删除自定义答题卡时一并清理其背后隐藏试卷及占位明细 */
+    private void deleteCustomBackingPaper(AnswerSheet sheet) {
+        if (sheet == null || sheet.getPaperId() == null) {
+            return;
+        }
+        try {
+            Map<String, Object> layout = readLayout(sheet.getLayoutJson());
+            if (!isCustomLayout(layout)) {
+                return;
+            }
+            Paper paper = paperMapper.selectById(sheet.getPaperId());
+            if (paper == null || !CUSTOM_PAPER_TYPE.equals(paper.getPaperType())) {
+                return;
+            }
+            paperMapper.deleteById(paper.getId());
+            itemMapper.delete(new LambdaQueryWrapper<PaperItem>().eq(PaperItem::getPaperId, paper.getId()));
+            sectionMapper.delete(new LambdaQueryWrapper<PaperSection>().eq(PaperSection::getPaperId, paper.getId()));
+        } catch (Exception e) {
+            log.warn("清理自定义答题卡关联试卷失败 sheetId={}: {}", sheet.getId(), e.getMessage());
+        }
+    }
+
     /**
      * 排版大题内容（可变密度）。
      *
@@ -262,7 +720,8 @@ public class AnswerSheetService {
     private Map<String, Object> buildBody(Map<Integer, List<PaperItem>> bySection,
                                           Map<Long, String> noInSection,
                                           Map<Long, Integer> seqOfItem,
-                                          boolean dense) {
+                                          boolean dense,
+                                          Map<Integer, Map<String, Object>> styles) {
         List<Map<String, Object>> allCells = new ArrayList<>();
         List<Map<String, Object>> objCells = new ArrayList<>();
         List<Map<String, Object>> subjCells = new ArrayList<>();
@@ -317,9 +776,16 @@ public class AnswerSheetService {
             String qTypeOfSection = group.get(0).getQType();
             boolean bubbleSection = "CHOICE".equals(qTypeOfSection) || "JUDGE".equals(qTypeOfSection);
             boolean fillSection = "FILL".equals(qTypeOfSection);
+            Map<String, Object> style = styles == null ? null : styles.get(e.getKey());
+            boolean customSize = style != null && Boolean.TRUE.equals(style.get("customSize"));
+            int customSizeVal = customSize ? asInt(style.get("size"), 0) : 0;
 
             if (bubbleSection) {
                 int cols = "JUDGE".equals(qTypeOfSection) ? judgeCols : colCount;
+                if (customSizeVal > 0) {
+                    int maxCols = "JUDGE".equals(qTypeOfSection) ? 10 : 8;
+                    cols = Math.max(1, Math.min(maxCols, customSizeVal));
+                }
                 int cw = (PAGE_W - 2 * MARGIN - 80) / cols;
                 for (int i = 0; i < group.size(); i++) {
                     PaperItem it = group.get(i);
@@ -336,6 +802,7 @@ public class AnswerSheetService {
                     cell.put("sectionName", secName);
                     cell.put("qType", qTypeOfSection);
                     cell.put("renderType", "bubble");
+                    cell.put("score", it.getScore());
                     cell.put("box", box(cx0, cy0, cw - 20, cellH - boxShrink));
                     int optCount = "JUDGE".equals(qTypeOfSection) ? 2 : 4;
                     List<Map<String, Object>> bubbles = new ArrayList<>();
@@ -364,7 +831,8 @@ public class AnswerSheetService {
                 for (int r = 0; r < group.size(); r += fillCols) {
                     int rowH = 0;
                     for (int c = 0; c < fillCols && r + c < group.size(); c++) {
-                        rowH = Math.max(rowH, fillCellHeight(group.get(r + c).getScore(), fillLineGap));
+                        int lc = customSizeVal > 0 ? customSizeVal : fillLineCount(group.get(r + c).getScore());
+                        rowH = Math.max(rowH, fillCellHeight(group.get(r + c).getScore(), fillLineGap, lc));
                     }
                     if ((y % PAGE_H) + rowH > PAGE_H - MARGIN - MARKER_SIZE) {
                         page++;
@@ -375,8 +843,8 @@ public class AnswerSheetService {
                     for (int c = 0; c < fillCols && r + c < group.size(); c++) {
                         PaperItem it = group.get(r + c);
                         int cx = MARGIN + 40 + c * (fillCellW + fillGap);
-                        int ch = fillCellHeight(it.getScore(), fillLineGap);
-                        int lines = fillLineCount(it.getScore());
+                        int lines = customSizeVal > 0 ? customSizeVal : fillLineCount(it.getScore());
+                        int ch = fillCellHeight(it.getScore(), fillLineGap, lines);
                         Map<String, Object> cell = new LinkedHashMap<>();
                         cell.put("paperItemId", it.getId());
                         cell.put("questionId", it.getQuestionId());
@@ -406,9 +874,12 @@ public class AnswerSheetService {
                     PaperItem it = group.get(i);
                     // 扣减紧凑档行数后仍然兜底到 4 条，保证任何大题的书写空间都够用
                     int lines = drawType ? 0
+                            : (customSizeVal > 0 ? customSizeVal
                             : Math.max(MIN_ANSWER_LINES,
-                                    answerLineCount(qTypeOfSection, it.getScore()) - (dense ? 2 : 1));
-                    int boxH = drawType ? (dense ? 480 : 560) : ansHeaderH + lines * ansLineGap + 16;
+                                    answerLineCount(qTypeOfSection, it.getScore()) - (dense ? 2 : 1)));
+                    int boxH = drawType
+                            ? (customSizeVal > 0 ? customSizeVal * 40 : (dense ? 480 : 560))
+                            : ansHeaderH + lines * ansLineGap + 16;
                     if ((y % PAGE_H) + boxH > PAGE_H - MARGIN - MARKER_SIZE) {
                         page++;
                         y = page * PAGE_H + pageStartOff;
@@ -470,9 +941,10 @@ public class AnswerSheetService {
         return 1;
     }
 
-    /** 填空题单元高度：单条横线 + 加大余量，使相邻题目的横线间距更大 */
-    private static int fillCellHeight(BigDecimal score, int lineGap) {
-        return lineGap + 40;
+    /** 填空题单元高度：每条横线按 lineGap 间距，额外留出题头与底边余量 */
+    private static int fillCellHeight(BigDecimal score, int lineGap, int lines) {
+        int n = Math.max(1, lines);
+        return n * lineGap + 40;
     }
 
     /** 解答/计算/实验的横线条数：4 行起步，高分题适当加到 5~6 行 */
@@ -533,7 +1005,20 @@ public class AnswerSheetService {
             w.le(AnswerSheet::getCreateTime, LocalDateTime.parse(endTime.trim() + "T23:59:59"));
         }
         w.orderByDesc(AnswerSheet::getId);
-        return sheetMapper.selectPage(new Page<>(page, size), w);
+        Page<AnswerSheet> p = sheetMapper.selectPage(new Page<>(page, size), w);
+        for (AnswerSheet s : p.getRecords()) {
+            fillCustomFlag(s);
+        }
+        return p;
+    }
+
+    private void fillCustomFlag(AnswerSheet s) {
+        if (s == null) return;
+        try {
+            s.setCustom(isCustomLayout(readLayout(s.getLayoutJson())));
+        } catch (Exception e) {
+            s.setCustom(false);
+        }
     }
 
     public AnswerSheet get(Long id) {
@@ -541,13 +1026,16 @@ public class AnswerSheetService {
         if (s == null) {
             throw new BizException("答题卡不存在");
         }
+        fillCustomFlag(s);
         return s;
     }
 
     @Transactional(rollbackFor = Exception.class)
     public void delete(Long id) {
         gradingService.deleteBySheetIds(List.of(id));
+        AnswerSheet sheet = sheetMapper.selectById(id);
         sheetMapper.deleteById(id);
+        deleteCustomBackingPaper(sheet);
     }
 
     /**
@@ -564,7 +1052,11 @@ public class AnswerSheetService {
             throw new BizException("请先勾选要删除的答题卡");
         }
         gradingService.deleteBySheetIds(distinct);
+        List<AnswerSheet> sheets = sheetMapper.selectBatchIds(distinct);
         int n = sheetMapper.deleteByIds(distinct);
+        for (AnswerSheet s : sheets) {
+            deleteCustomBackingPaper(s);
+        }
         log.info("批量删除答题卡: 请求 {} 张，实际删除 {} 张，ids={}", distinct.size(), n, distinct);
         return n;
     }
@@ -583,6 +1075,39 @@ public class AnswerSheetService {
             Long s = asLong(c.get("seq"));
             return s == null ? 0L : s;
         }));
+
+        // 自定义答题卡没有题库题目：题目来自布局 cell，标准答案保存在 cell.answer
+        if (isCustomLayout(layout)) {
+            Map<Long, PaperItem> itemById = itemMapper.selectList(new LambdaQueryWrapper<PaperItem>()
+                    .eq(PaperItem::getPaperId, sheet.getPaperId())).stream()
+                    .collect(Collectors.toMap(PaperItem::getId, i -> i, (a, b) -> a));
+            List<Map<String, Object>> rows = new ArrayList<>();
+            for (Map<String, Object> c : cells) {
+                Long pid = asLong(c.get("paperItemId"));
+                PaperItem pi = pid == null ? null : itemById.get(pid);
+                Map<String, Object> r = new LinkedHashMap<>();
+                r.put("paperItemId", c.get("paperItemId"));
+                r.put("questionId", null);
+                r.put("qNo", c.get("qNo"));
+                r.put("seq", c.get("seq"));
+                r.put("sectionNo", c.get("sectionNo"));
+                r.put("sectionName", c.get("sectionName"));
+                r.put("qType", c.get("qType"));
+                r.put("score", pi != null ? pi.getScore() : c.get("score"));
+                r.put("stem", "");
+                r.put("options", "");
+                Object ans = c.get("answer");
+                r.put("answer", ans == null ? "" : String.valueOf(ans));
+                rows.add(r);
+            }
+            Map<String, Object> customOut = new LinkedHashMap<>();
+            customOut.put("sheetId", sheet.getId());
+            customOut.put("paperId", sheet.getPaperId());
+            customOut.put("title", sheet.getTitle());
+            customOut.put("custom", true);
+            customOut.put("items", rows);
+            return customOut;
+        }
 
         // 试卷题目的选项重排映射：答题卡页必须与试卷卷面同一顺序，
         // 否则老师按答题卡顺序更正的答案与试卷/判分口径错位
@@ -634,6 +1159,45 @@ public class AnswerSheetService {
         }
         AnswerSheet sheet = get(sheetId);
         Map<String, Object> layout = readLayout(sheet.getLayoutJson());
+        if (isCustomLayout(layout)) {
+            Map<Long, Map<String, Object>> cellByItem = new HashMap<>();
+            for (Map<String, Object> c : collectCells(layout)) {
+                Long pid = asLong(c.get("paperItemId"));
+                if (pid != null) cellByItem.put(pid, c);
+            }
+            Map<Long, String> saved = new LinkedHashMap<>();
+            for (AnswerSetRequest.Item it : req.getItems()) {
+                Long pid = it.getPaperItemId() != null ? it.getPaperItemId() : it.getQuestionId();
+                Map<String, Object> cell = pid == null ? null : cellByItem.get(pid);
+                if (cell == null) {
+                    continue;
+                }
+                String qType = String.valueOf(cell.get("qType"));
+                String ans = normalizeAnswer(qType, it.getAnswer());
+                syncCellAnswerByItem(layout, pid, ans);
+                syncCellAnswerByItem(layout.get("objective"), pid, ans);
+                syncCellAnswerByItem(layout.get("subjective"), pid, ans);
+                saved.put(pid, ans);
+            }
+            if (saved.isEmpty()) {
+                throw new BizException("没有可保存的题目");
+            }
+            try {
+                sheet.setLayoutJson(json.writeValueAsString(layout));
+            } catch (Exception e) {
+                throw new BizException("答题卡布局保存失败");
+            }
+            sheetMapper.updateById(sheet);
+            try {
+                gradingService.regradeCustomAnswers(sheet.getPaperId(), saved);
+            } catch (Exception e) {
+                log.warn("自定义答题卡答案变更后重判失败: {}", e.getMessage());
+            }
+            Map<String, Object> customOut = new LinkedHashMap<>();
+            customOut.put("sheetId", sheetId);
+            customOut.put("updated", saved.size());
+            return customOut;
+        }
         // 试卷题目的选项重排映射：老师按答题卡（卷面）顺序输入答案，
         // 存题库前必须逆映射回原始选项字母——判分时 remapStandardAnswer
         // 会再把原始答案正向映射回涂点字母，闭环才一致
@@ -857,6 +1421,25 @@ public class AnswerSheetService {
         }
         for (Object o : list) {
             if (o instanceof Map<?, ?> c && questionId.equals(asLong(c.get("questionId")))) {
+                ((Map<String, Object>) c).put("answer", answer);
+            }
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void syncCellAnswerByItem(Object block, Long paperItemId, String answer) {
+        if (paperItemId == null) return;
+        List<?> list = null;
+        if (block instanceof Map<?, ?> bm && bm.get("cells") instanceof List<?> l) {
+            list = l;
+        } else if (block instanceof List<?> l) {
+            list = l;
+        }
+        if (list == null) {
+            return;
+        }
+        for (Object o : list) {
+            if (o instanceof Map<?, ?> c && paperItemId.equals(asLong(c.get("paperItemId")))) {
                 ((Map<String, Object>) c).put("answer", answer);
             }
         }

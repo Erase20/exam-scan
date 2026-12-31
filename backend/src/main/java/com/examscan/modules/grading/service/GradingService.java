@@ -284,7 +284,10 @@ public class GradingService {
             }
 
             String studentAns = "";
-            String standard = normalizeAnswer(q == null ? "" : q.getAnswer());
+            // 自定义答题卡没有题库题目（q 为空），标准答案取自布局 cell.answer
+            String rawStandard = q != null && q.getAnswer() != null ? q.getAnswer()
+                    : (cell.get("answer") == null ? "" : String.valueOf(cell.get("answer")));
+            String standard = normalizeAnswer(rawStandard);
             // 判断题标准答案 √/× 映射为涂点 A/B
             if ("JUDGE".equals(it.getQType())) {
                 if (standard.contains("√") || standard.contains("对") || standard.contains("正确")) {
@@ -360,7 +363,8 @@ public class GradingService {
             d.put("qNo", cellNo(cell, q));
             d.put("sectionName", it.getSectionName() == null ? "" : it.getSectionName());
             d.put("qType", it.getQType());
-            d.put("standardAnswer", q == null ? "" : q.getAnswer());
+            d.put("standardAnswer", q != null ? (q.getAnswer() == null ? "" : q.getAnswer())
+                    : (cell.get("answer") == null ? "" : String.valueOf(cell.get("answer"))));
             d.put("studentAnswer", "");
             d.put("verdict", "MANUAL");
             d.put("score", it.getScore());
@@ -1809,6 +1813,79 @@ public class GradingService {
             log.info("标准答案变更重判 questionId={} paperIds={} 更新 {} 条阅卷记录", questionId, paperIds, updated);
         }
         return Map.of("updatedSheets", updated, "changedSheets", updated);
+    }
+
+    /**
+     * 自定义答题卡修改标准答案后的自动重判：标准答案保存在答题卡布局中，
+     * 这里按题目明细 id（paperItemId）更新该答题卡全部阅卷记录的客观题判定与得分。
+     * 主观题（MANUAL）与空白作答保持原样。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public int regradeCustomAnswers(Long paperId, Map<Long, String> answersByItem) {
+        if (paperId == null || answersByItem == null || answersByItem.isEmpty()) {
+            return 0;
+        }
+        List<GradeSheet> sheets = gradeSheetMapper.selectList(new LambdaQueryWrapper<GradeSheet>()
+                .eq(GradeSheet::getPaperId, paperId));
+        int updated = 0;
+        for (GradeSheet gs : sheets) {
+            if (gs.getDetailJson() == null || gs.getDetailJson().isBlank()) {
+                continue;
+            }
+            List<Map<String, Object>> details;
+            try {
+                details = json.readValue(gs.getDetailJson(), new TypeReference<List<Map<String, Object>>>() {
+                });
+            } catch (Exception e) {
+                log.warn("自定义答题卡重判解析明细失败 gradeId={}: {}", gs.getId(), e.getMessage());
+                continue;
+            }
+            boolean any = false;
+            BigDecimal objSum = BigDecimal.ZERO, subjSum = BigDecimal.ZERO;
+            for (Map<String, Object> d : details) {
+                Long pid = toLong(d.get("paperItemId"));
+                String verdict = String.valueOf(d.get("verdict"));
+                if (pid != null && answersByItem.containsKey(pid) && !"MANUAL".equals(verdict)) {
+                    String qType = String.valueOf(d.get("qType"));
+                    String std = normalizeAnswer(answersByItem.get(pid));
+                    if ("JUDGE".equals(qType)) {
+                        if (std.contains("√") || std.contains("对") || std.contains("正确")) {
+                            std = "A";
+                        } else if (std.contains("×") || std.contains("错")) {
+                            std = "B";
+                        }
+                    }
+                    String sa = d.get("studentAnswer") == null ? "" : String.valueOf(d.get("studentAnswer")).trim();
+                    boolean blank = sa.isEmpty();
+                    boolean ok = !blank && (std.equals(sa) || std.contains(sa));
+                    BigDecimal full = toBigDecimal(d.get("score"));
+                    d.put("standardAnswer", std);
+                    d.put("verdict", blank ? "BLANK" : (ok ? "CORRECT" : "WRONG"));
+                    d.put("gotScore", blank ? BigDecimal.ZERO : (ok ? full : BigDecimal.ZERO));
+                    any = true;
+                }
+                BigDecimal got = toBigDecimal(d.get("gotScore"));
+                if ("MANUAL".equals(String.valueOf(d.get("verdict")))) {
+                    subjSum = subjSum.add(got);
+                } else {
+                    objSum = objSum.add(got);
+                }
+            }
+            if (!any) {
+                continue;
+            }
+            try {
+                gs.setDetailJson(json.writeValueAsString(details));
+                gs.setObjectiveScore(objSum.setScale(1, RoundingMode.HALF_UP));
+                gs.setSubjectiveScore(subjSum.setScale(1, RoundingMode.HALF_UP));
+                gs.setTotalScore(objSum.add(subjSum).setScale(1, RoundingMode.HALF_UP));
+                gradeSheetMapper.updateById(gs);
+                updated++;
+            } catch (Exception e) {
+                log.warn("自定义答题卡重判写回失败 gradeId={}: {}", gs.getId(), e.getMessage());
+            }
+        }
+        return updated;
     }
 
     /**

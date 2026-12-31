@@ -2,6 +2,7 @@
   <div>
     <h2 class="page-title">答题卡管理</h2>
     <div class="page-card batch-bar">
+      <el-button type="primary" @click="openCreateCustom">＋ 新建自定义答题卡</el-button>
       <el-button type="danger" plain :disabled="!selected.length" :loading="batchDeleting" @click="batchDel">
         批量删除{{ selected.length ? `（已选 ${selected.length} 张）` : '' }}
       </el-button>
@@ -34,17 +35,24 @@
       <el-table :data="sheets" size="small" @selection-change="s => (selected = s)">
         <el-table-column type="selection" width="42" />
         <el-table-column prop="id" label="ID" width="60" sortable />
-        <el-table-column prop="title" label="标题" sortable />
+        <el-table-column prop="title" label="标题" sortable>
+          <template #default="{ row }">
+            <span>{{ row.title }}</span>
+            <el-tag v-if="row.custom" size="small" type="warning" style="margin-left:6px">自定义</el-tag>
+          </template>
+        </el-table-column>
         <el-table-column prop="paperId" label="试卷ID" width="90" sortable />
         <el-table-column prop="pageCount" label="页数" width="70" sortable />
         <el-table-column prop="markerCount" label="定位点" width="80" sortable />
         <el-table-column prop="createTime" label="生成时间" width="160" sortable />
-        <el-table-column label="操作" width="430">
+        <el-table-column label="操作" width="620">
           <template #default="{ row }">
             <el-button size="small" type="primary" @click="preview(row.id)">预览</el-button>
             <el-button size="small" type="success" @click="openAnswers(row)">设置答案</el-button>
             <el-button size="small" @click="printSheet(row)">打印</el-button>
             <el-button size="small" type="primary" plain @click="downloadPdf(row)">下载PDF</el-button>
+            <el-button size="small" type="warning" plain @click="goGrading(row)">去阅卷</el-button>
+            <el-button v-if="row.custom" size="small" type="primary" plain @click="openEditCustom(row)">编辑</el-button>
             <el-button size="small" type="danger" @click="del(row.id)">删除</el-button>
           </template>
         </el-table-column>
@@ -55,16 +63,93 @@
       <img v-if="previewUrl" :src="previewUrl" style="width:100%" />
     </el-dialog>
 
+    <!-- 新建/编辑自定义答题卡 -->
+    <el-dialog v-model="customDlg" :title="customEditingId ? '编辑自定义答题卡' : '新建自定义答题卡'"
+               width="1020px" append-to-body :close-on-click-modal="false">
+      <div class="custom-form">
+        <el-form label-width="96px" @submit.prevent>
+          <el-form-item label="答题卡标题">
+            <el-input v-model="customForm.title" maxlength="100" show-word-limit
+                      placeholder="请输入答题卡标题（默认：自定义答题卡）" style="max-width:460px" />
+          </el-form-item>
+          <el-form-item label="纸张尺寸">
+            <el-tag type="info">A4（210×297mm）</el-tag>
+            <span class="custom-hint" style="margin-left:10px">A4 固定尺寸，四角带定位标记，可直接打印与扫描阅卷</span>
+          </el-form-item>
+          <el-form-item label="答题卡页数">
+            <el-input-number v-model="customForm.pageCount" :min="1" :max="64" :step="1"
+                             controls-position="right" style="width:130px" />
+            <el-button size="small" style="margin-left:8px" @click="addOnePage">+1 页</el-button>
+            <span class="custom-hint" style="margin-left:10px">内容过多会自动续页；此处可增加附加页（带定位标记与考生信息区）</span>
+          </el-form-item>
+        </el-form>
+
+        <div class="sec-head">
+          <span class="sec-title">大题设置</span>
+          <span class="custom-hint">大题类型来自题型字典；样式默认，也可自定义大小</span>
+          <el-button size="small" type="primary" style="margin-left:auto" @click="addCustomSection">＋ 添加大题</el-button>
+        </div>
+        <el-empty v-if="!customForm.sections.length" description="暂无大题，请点击“添加大题”" :image-size="60" />
+        <div v-for="(sec, idx) in customForm.sections" :key="idx" class="sec-card">
+          <div class="sec-row">
+            <span class="sec-no">{{ cnNum(idx) }}、</span>
+            <el-select v-model="sec.qType" placeholder="选择题型" style="width:150px" @change="onSectionTypeChange(sec)">
+              <el-option v-for="t in Q_TYPE_OPTIONS" :key="t.code" :label="t.label" :value="t.code" />
+            </el-select>
+            <el-input v-model="sec.sectionName" placeholder="大题名称（默认同题型）" maxlength="100" style="width:170px" />
+            <span class="sec-label">小题数</span>
+            <el-input-number v-model="sec.count" :min="1" :max="300" :step="1"
+                             controls-position="right" style="width:105px" />
+            <span class="sec-label">每题分</span>
+            <el-input-number v-model="sec.score" :min="0.5" :max="1000" :step="0.5" :precision="1"
+                             controls-position="right" style="width:105px" />
+            <span class="sec-sub">小计 {{ fmtScore(secSubtotal(sec)) }} 分</span>
+            <el-button size="small" text :disabled="idx === 0" title="上移" @click="moveCustomSection(idx, -1)">↑</el-button>
+            <el-button size="small" text :disabled="idx === customForm.sections.length - 1" title="下移"
+                       @click="moveCustomSection(idx, 1)">↓</el-button>
+            <el-button size="small" text type="danger" @click="removeCustomSection(idx)">删除</el-button>
+          </div>
+          <div class="sec-row sec-row2">
+            <span class="sec-label">样式</span>
+            <el-radio-group v-model="sec.customSize" size="small">
+              <el-radio-button :value="false">默认</el-radio-button>
+              <el-radio-button :value="true">自定义大小</el-radio-button>
+            </el-radio-group>
+            <template v-if="sec.customSize">
+              <span class="sec-label">{{ customSizeLabel(sec) }}</span>
+              <el-input-number v-model="sec.size" :min="1" :max="customSizeMax(sec)" :step="1" size="small"
+                               controls-position="right" style="width:100px" />
+              <span class="custom-hint">{{ customSizeHint(sec) }}</span>
+            </template>
+            <span v-else class="custom-hint">{{ defaultSizeHint(sec) }}</span>
+          </div>
+        </div>
+
+        <div class="total-bar">
+          <span>自动计算总分：<b>{{ fmtScore(customTotal) }}</b> 分</span>
+          <span>共 <b>{{ customCount }}</b> 小题 · {{ customForm.sections.length }} 个大题</span>
+        </div>
+      </div>
+      <template #footer>
+        <el-button @click="customDlg = false">取消</el-button>
+        <el-button type="primary" :loading="customSaving" @click="saveCustom">
+          {{ customEditingId ? '保存修改' : '创建答题卡' }}
+        </el-button>
+      </template>
+    </el-dialog>
+
     <!-- 快速设置答案：选择/判断点按钮，其余文本录入，保存写入题库 -->
     <el-dialog v-model="answerDlg" :title="answerTitle" width="880px" append-to-body
                :close-on-click-modal="false">
       <div v-loading="answerLoading">
         <el-alert type="info" :closable="false" show-icon
-                  title="保存后答案会写入题库，机器阅卷和「导出含答案」都以这里的标准答案为准。" />
+                  :title="answerIsCustom
+                    ? '保存后标准答案保存在本答题卡中，机器阅卷以这里设置的标准答案为准。'
+                    : '保存后答案会写入题库，机器阅卷和「导出含答案」都以这里的标准答案为准。'" />
 
         <div class="ans-toolbar">
           <el-button size="small" @click="batchOpen = !batchOpen">批量录入</el-button>
-          <el-button size="small" @click="resetFromBank">恢复题库答案</el-button>
+          <el-button size="small" @click="resetFromBank">{{ answerIsCustom ? '恢复修改前' : '恢复题库答案' }}</el-button>
           <span class="ans-stat">已填 {{ answeredCount }} / {{ answerItems.length }}</span>
         </div>
 
@@ -81,7 +166,7 @@
           <el-empty v-if="!answerItems.length" description="该答题卡没有题目" :image-size="60" />
           <div v-for="g in answerGroups" :key="g.sectionNo" class="ans-group">
             <div class="ans-group-title">{{ g.sectionName }}（{{ g.items.length }} 题）</div>
-            <div v-for="it in g.items" :key="it.questionId" class="ans-row">
+            <div v-for="it in g.items" :key="it.paperItemId || it.questionId" class="ans-row">
               <div class="ans-line">
                 <span class="ans-seq">{{ it.seq }}</span>
                 <el-tag size="small" :type="it.qType === 'CHOICE' || it.qType === 'JUDGE' ? 'warning' : 'info'">
@@ -114,7 +199,9 @@
 
       <template #footer>
         <el-button @click="answerDlg = false">取消</el-button>
-        <el-button type="primary" :loading="answerSaving" @click="saveAnswers">保存并写入题库</el-button>
+        <el-button type="primary" :loading="answerSaving" @click="saveAnswers">
+          {{ answerIsCustom ? '保存' : '保存并写入题库' }}
+        </el-button>
       </template>
     </el-dialog>
   </div>
@@ -122,9 +209,11 @@
 
 <script setup>
 import { ref, reactive, computed, onMounted } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import http, { Q_TYPE_LABELS } from '../api'
+import http, { Q_TYPE_LABELS, Q_TYPE_OPTIONS, loadQuestionTypes } from '../api'
 
+const router = useRouter()
 const sheets = ref([]); const dlg = ref(false); const previewUrl = ref(''); const curTitle = ref('')
 const selected = ref([]); const batchDeleting = ref(false)
 const sheetFilter = reactive({ title: '', paperId: '', dateRange: null })
@@ -134,8 +223,153 @@ function resetSheetFilter() {
 }
 
 const answerDlg = ref(false); const answerLoading = ref(false); const answerSaving = ref(false)
-const answerSheet = ref(null); const answerItems = ref([])
+const answerSheet = ref(null); const answerItems = ref([]); const answerIsCustom = ref(false)
 const batchOpen = ref(false); const batchText = ref('')
+
+/* ---------- 自定义答题卡新建/编辑 ---------- */
+const customDlg = ref(false); const customEditingId = ref(null); const customSaving = ref(false)
+const customForm = reactive({ title: '', pageCount: 1, sections: [] })
+
+const isBubble = sec => sec.qType === 'CHOICE' || sec.qType === 'JUDGE'
+const secSubtotal = sec => (Number(sec.count) || 0) * (Number(sec.score) || 0)
+const fmtScore = n => {
+  const v = Number(n) || 0
+  return Math.round(v * 100) / 100
+}
+const customTotal = computed(() => customForm.sections.reduce((s, x) => s + secSubtotal(x), 0))
+const customCount = computed(() => customForm.sections.reduce((s, x) => s + (Number(x.count) || 0), 0))
+
+function cnNum(i) {
+  const arr = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十']
+  return i < arr.length ? arr[i] : String(i + 1)
+}
+function customSizeLabel(sec) {
+  if (isBubble(sec)) return '每行列数'
+  if (sec.qType === 'DRAW') return '答题框高度'
+  return '每题作答行数'
+}
+function customSizeMax(sec) {
+  if (sec.qType === 'CHOICE') return 8
+  if (sec.qType === 'JUDGE') return 10
+  return 40
+}
+function customSizeHint(sec) {
+  if (isBubble(sec)) return sec.qType === 'CHOICE' ? '2~8 列，默认 5 列' : '2~10 列，默认 6 列'
+  if (sec.qType === 'DRAW') return '数值×40px，默认 480~560px'
+  if (sec.qType === 'FILL') return '每题横线条数，默认 1 条'
+  return '每题作答横线条数，默认按分值 4~6 行'
+}
+function defaultSizeHint(sec) {
+  if (isBubble(sec)) return '选择题默认每行 5 题，判断题默认每行 6 题'
+  if (sec.qType === 'FILL') return '填空题默认左右两列、每题 1 条横线'
+  if (sec.qType === 'DRAW') return '作图题默认空白绘图框'
+  return '按分值自动计算作答行数（不少于 4 行）'
+}
+function newSection(qType = 'CHOICE') {
+  return {
+    qType,
+    sectionName: Q_TYPE_LABELS[qType] || '',
+    count: 5,
+    score: 2,
+    customSize: false,
+    size: 4,
+  }
+}
+function onSectionTypeChange(sec) {
+  sec.sectionName = Q_TYPE_LABELS[sec.qType] || ''
+  if (sec.customSize) {
+    sec.size = isBubble(sec) ? (sec.qType === 'JUDGE' ? 6 : 5) : 4
+  }
+}
+function addCustomSection() {
+  customForm.sections.push(newSection('CHOICE'))
+}
+function removeCustomSection(idx) {
+  customForm.sections.splice(idx, 1)
+}
+function moveCustomSection(idx, dir) {
+  const to = idx + dir
+  if (to < 0 || to >= customForm.sections.length) return
+  const arr = customForm.sections
+  ;[arr[idx], arr[to]] = [arr[to], arr[idx]]
+}
+function addOnePage() {
+  customForm.pageCount = Math.min(64, (Number(customForm.pageCount) || 1) + 1)
+}
+function openCreateCustom() {
+  customEditingId.value = null
+  customForm.title = ''
+  customForm.pageCount = 1
+  customForm.sections = [newSection('CHOICE')]
+  customDlg.value = true
+}
+async function openEditCustom(row) {
+  try {
+    const d = await http.get(`/answer-sheet/${row.id}/custom`)
+    customEditingId.value = row.id
+    customForm.title = d.title || row.title || ''
+    customForm.pageCount = Math.max(1, Number(d.minPages) || 1)
+    customForm.sections = (d.sections || []).map(s => ({
+      qType: s.qType || '',
+      sectionName: s.sectionName || '',
+      count: Math.max(1, Number(s.count) || 1),
+      score: Number(s.score) || 1,
+      customSize: !!s.customSize,
+      size: Math.max(1, Number(s.size) || (isBubble(s) ? 5 : 4)),
+    }))
+    customDlg.value = true
+  } catch (e) { /* 拦截器已提示 */ }
+}
+async function saveCustom() {
+  if (!customForm.sections.length) {
+    ElMessage.warning('请至少添加一个大题')
+    return
+  }
+  for (let i = 0; i < customForm.sections.length; i++) {
+    const s = customForm.sections[i]
+    if (!s.qType) {
+      ElMessage.warning(`第 ${i + 1} 个大题请选择题型`)
+      return
+    }
+    if (!s.count || Number(s.count) < 1) {
+      ElMessage.warning(`第 ${i + 1} 个大题的小题数量至少为 1`)
+      return
+    }
+    if (!s.score || Number(s.score) <= 0) {
+      ElMessage.warning(`第 ${i + 1} 个大题的每题分数必须大于 0`)
+      return
+    }
+  }
+  const payload = {
+    title: (customForm.title || '').trim(),
+    pageCount: Math.max(1, Number(customForm.pageCount) || 1),
+    sections: customForm.sections.map(s => ({
+      sectionName: (s.sectionName || '').trim() || (Q_TYPE_LABELS[s.qType] || ''),
+      qType: s.qType,
+      count: Number(s.count),
+      score: Number(s.score),
+      customSize: !!s.customSize,
+      size: s.customSize ? Number(s.size) || 1 : null,
+    })),
+  }
+  customSaving.value = true
+  try {
+    if (customEditingId.value) {
+      await http.put(`/answer-sheet/${customEditingId.value}/custom`, payload)
+      ElMessage.success('答题卡已更新')
+    } else {
+      await http.post('/answer-sheet/custom', payload)
+      ElMessage.success('自定义答题卡已创建，可点击“去阅卷”或“预览”查看')
+    }
+    customDlg.value = false
+    await load()
+  } catch (e) { /* 拦截器已提示 */ } finally {
+    customSaving.value = false
+  }
+}
+function goGrading(row) {
+  router.push({ path: '/grading', query: row.paperId ? { paperId: row.paperId } : {} })
+}
 
 const typeLabel = t => Q_TYPE_LABELS[t] || t || '其他'
 const answerTitle = computed(() => `快速设置答案 · ${answerSheet.value?.title || ''}`)
@@ -164,7 +398,12 @@ async function load() {
     params.endTime = sheetFilter.dateRange[1]
   }
   const d = await http.get('/answer-sheet/list', { params })
-  sheets.value = d.records || []
+  sheets.value = (d.records || []).map(r => {
+    if (r.custom != null) return r
+    let custom = false
+    try { custom = !!JSON.parse(r.layoutJson || '{}').custom } catch (e) { /* 忽略解析失败 */ }
+    return { ...r, custom }
+  })
   selected.value = []
 }
 
@@ -244,12 +483,14 @@ function choiceKeys(it) {
 
 async function openAnswers(row) {
   answerSheet.value = row
+  answerIsCustom.value = !!row.custom
   answerDlg.value = true
   answerLoading.value = true
   batchOpen.value = false
   batchText.value = ''
   try {
     const d = await http.get(`/answer-sheet/${row.id}/answers`)
+    answerIsCustom.value = !!(d.custom || row.custom)
     answerItems.value = (d.items || []).map(x => {
       let answer = x.answer || ''
       if (x.qType === 'JUDGE') answer = normalizeJudge(answer)
@@ -265,7 +506,7 @@ async function openAnswers(row) {
 
 function resetFromBank() {
   for (const it of answerItems.value) it.answer = it.bankAnswer
-  ElMessage.success('已恢复为题库现有答案')
+  ElMessage.success(answerIsCustom.value ? '已恢复为修改前答案' : '已恢复为题库现有答案')
 }
 
 function applyBatch() {
@@ -313,9 +554,15 @@ async function saveAnswers() {
   answerSaving.value = true
   try {
     const r = await http.post(`/answer-sheet/${answerSheet.value.id}/answers`, {
-      items: changed.map(x => ({ questionId: x.questionId, answer: (x.answer || '').trim() })),
+      items: changed.map(x => ({
+        questionId: x.questionId || undefined,
+        paperItemId: x.paperItemId,
+        answer: (x.answer || '').trim(),
+      })),
     })
-    ElMessage.success(`已保存 ${r.updated} 题答案，并写入题库`)
+    ElMessage.success(answerIsCustom.value
+      ? `已保存 ${r.updated} 题答案`
+      : `已保存 ${r.updated} 题答案，并写入题库`)
     answerDlg.value = false
   } finally {
     answerSaving.value = false
@@ -364,7 +611,10 @@ async function batchDel() {
   } catch (e) { /* 拦截器提示 */ } finally { batchDeleting.value = false }
 }
 
-onMounted(load)
+onMounted(() => {
+  loadQuestionTypes()
+  load()
+})
 </script>
 
 <style scoped>
@@ -387,5 +637,19 @@ onMounted(load)
 .ans-stem {
   flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis;
   white-space: nowrap; font-size: 12px; color: #606266;
+}
+.custom-form { max-height: 64vh; overflow-y: auto; padding-right: 4px; }
+.custom-hint { font-size: 12px; color: #909399; }
+.sec-head { display: flex; align-items: center; gap: 10px; margin: 6px 0 10px; }
+.sec-title { font-weight: 600; font-size: 14px; color: #303133; }
+.sec-card { border: 1px solid #ebeef5; border-radius: 6px; padding: 10px 12px; margin-bottom: 10px; background: #fafafa; }
+.sec-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sec-row2 { margin-top: 8px; padding-top: 8px; border-top: 1px dashed #ebeef5; }
+.sec-no { font-weight: 600; color: #606266; min-width: 24px; }
+.sec-label { font-size: 12px; color: #606266; }
+.sec-sub { font-size: 12px; color: #409eff; min-width: 74px; }
+.total-bar {
+  display: flex; align-items: center; gap: 24px; padding: 10px 12px;
+  background: #f4f9ff; border-radius: 6px; font-size: 13px; color: #303133;
 }
 </style>

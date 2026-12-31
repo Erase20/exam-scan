@@ -3,6 +3,7 @@ package com.examscan.modules.answer.controller;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.examscan.common.R;
 import com.examscan.modules.answer.dto.AnswerSetRequest;
+import com.examscan.modules.answer.dto.CustomSheetRequest;
 import com.examscan.modules.answer.entity.AnswerSheet;
 import com.examscan.modules.answer.service.AnswerSheetService;
 import lombok.RequiredArgsConstructor;
@@ -31,6 +32,24 @@ public class AnswerSheetController {
     public R<AnswerSheet> generate(@RequestParam Long paperId,
                                    @RequestParam(required = false) String title) {
         return R.ok(service.generate(paperId, title));
+    }
+
+    /** 新建自定义答题卡（A4，自定义大题/小题/分值/大小/页数） */
+    @PostMapping("/custom")
+    public R<AnswerSheet> createCustom(@RequestBody CustomSheetRequest req) {
+        return R.ok(service.createCustom(req));
+    }
+
+    /** 编辑自定义答题卡配置 */
+    @PutMapping("/{id}/custom")
+    public R<AnswerSheet> updateCustom(@PathVariable Long id, @RequestBody CustomSheetRequest req) {
+        return R.ok(service.updateCustom(id, req));
+    }
+
+    /** 读取自定义答题卡配置，供编辑弹窗回填 */
+    @GetMapping("/{id}/custom")
+    public R<Map<String, Object>> customConfig(@PathVariable Long id) {
+        return R.ok(service.customConfig(id));
     }
 
     /** 按最新规则重新排版已有答题卡（保留标题与标准答案） */

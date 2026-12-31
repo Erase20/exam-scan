@@ -14,6 +14,8 @@ public class AnswerSetRequest {
     @Data
     public static class Item {
         private Long questionId;
+        /** 自定义答题卡没有题库题目，按答题卡题目明细 id 定位 */
+        private Long paperItemId;
         private String answer;
     }
 }

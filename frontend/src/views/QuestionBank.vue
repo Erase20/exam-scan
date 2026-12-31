@@ -972,7 +972,8 @@ async function openAddToPaper() {
   addPaperId.value = null
   newPaper.value = { title: '', subject: selection.value[0]?.subject || '', grade: selection.value[0]?.grade || '', duration: 90 }
   if (!paperList.value.length) {
-    paperList.value = await http.get('/paper/list').catch(() => [])
+    paperList.value = (await http.get('/paper/list').catch(() => []))
+      .filter(p => p.paperType !== 'CUSTOM_SHEET')
   }
   addToPaperDlg.value = true
 }

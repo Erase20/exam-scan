@@ -448,7 +448,9 @@ async function delPapersBatch() {
 }
 
 async function loadPapers() {
-  papers.value = await http.get('/paper/list').catch(() => [])
+  // 自定义答题卡背后的隐藏试卷（CUSTOM_SHEET）不在试卷管理中展示
+  papers.value = (await http.get('/paper/list').catch(() => []))
+    .filter(p => p.paperType !== 'CUSTOM_SHEET')
 }
 
 // ---------------- 试卷文件夹分类 ----------------

@@ -34,7 +34,9 @@ const typeLabel = t => Q_TYPE_LABELS[t] || t
 onMounted(async () => {
   stats.value = await http.post('/question/search', { page: 1, size: 1 }).then(d => ({ total: d.total, byType: (window.__st = null) && {} })).catch(() => ({}))
   try { stats.value = await http.get('/question/stats') } catch (e) {}
-  try { papers.value = await http.get('/paper/list') } catch (e) {}
+  try {
+    papers.value = (await http.get('/paper/list')).filter(p => p.paperType !== 'CUSTOM_SHEET')
+  } catch (e) {}
   try { ocrOk.value = (await http.get('/scan/health')).ocrAvailable } catch (e) {}
 })
 </script>

@@ -22,6 +22,9 @@ public class AnswerSheet {
     private Integer markerCount;
     @TableField(fill = FieldFill.INSERT)
     private LocalDateTime createTime;
+    /** 非数据库字段：是否自定义答题卡（布局 custom=true） */
+    @TableField(exist = false)
+    private Boolean custom;
     @TableLogic
     private Integer deleted;
 }
