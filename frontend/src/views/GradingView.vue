@@ -400,8 +400,10 @@
     </div>
 
     <!-- 原图对错标记：校正整图上叠加每题判定（对=绿勾，错/空/部分分=红框，待判=橙框） -->
-    <el-dialog v-model="markVisible" width="92%" top="2vh" :title="markData ? `答题卡原图：${markData.name}` : '答题卡原图'">
-      <div v-loading="markLoading" class="mark-wrap">
+    <el-dialog v-model="markVisible" width="92%" top="2vh" :fullscreen="markFullscreen"
+               :close-on-press-escape="!markFullscreen"
+               :title="markData ? `答题卡原图：${markData.name}` : '答题卡原图'">
+      <div v-loading="markLoading" class="mark-wrap" :class="{ 'mark-wrap-full': markFullscreen }">
         <template v-if="markData">
           <div class="mark-student-nav">
             <el-button size="small" :disabled="markLoading || markNavIndex <= 0" @click="switchMarkStudent(-1)">
@@ -429,6 +431,9 @@
             <span v-if="markCurrentRow?.studentNo || markCurrentRow?.studentName" class="mark-student-exam">
               当前：{{ markCurrentRow.studentName || '待确认' }}（{{ markCurrentRow.studentNo || '未识别' }}）
             </span>
+            <el-button class="mark-fullscreen-btn" size="small" @click="toggleMarkFullscreen">
+              {{ markFullscreen ? '退出全屏' : '全屏显示' }}
+            </el-button>
           </div>
           <div v-if="markData.pages?.length > 1" class="mark-page-nav">
             <el-button size="small" :disabled="markData.pageIdx <= 0" @click="switchMarkPage(-1)">← 上一页</el-button>
@@ -798,6 +803,39 @@ const resultStem = p => stemMap.value[p] || ''
 
 // ---------- 原图对错标记（支持多页导航 + 各大题得分） ----------
 const markVisible = ref(false)
+const markFullscreen = ref(false)   // 原图弹窗全屏（课堂投屏放大观看）
+function toggleMarkFullscreen() {
+  if (markFullscreen.value) {
+    markFullscreen.value = false
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
+    return
+  }
+  markFullscreen.value = true
+  // 同时尝试浏览器原生全屏（隐藏浏览器栏）；不支持或被拒绝时仍保持弹窗全屏
+  if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+    try {
+      const p = document.documentElement.requestFullscreen()
+      if (p && p.catch) p.catch(() => {})
+    } catch { /* 仅使用弹窗全屏 */ }
+  }
+}
+function onMarkEsc(e) {
+  if (e.key === 'Escape' && markVisible.value && markFullscreen.value) {
+    markFullscreen.value = false
+    e.stopPropagation()
+    e.preventDefault()
+  }
+}
+function onFullscreenChange() {
+  // 浏览器原生全屏被退出（如按 ESC）时，同步退出弹窗全屏
+  if (!document.fullscreenElement && markFullscreen.value) markFullscreen.value = false
+}
+watch(markVisible, v => {
+  if (!v) {
+    markFullscreen.value = false
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
+  }
+})
 const markLoading = ref(false)
 const markDeleting = ref(false)
 const markRecapturing = ref(false)
@@ -1877,6 +1915,8 @@ onMounted(async () => {
   window.addEventListener('resize', onNarrowResize)
   window.addEventListener('scroll', repositionHint, true)   // 捕获所有滚动容器，提示条跟随焦点行
   window.addEventListener('resize', repositionHint)
+  window.addEventListener('keydown', onMarkEsc, true)
+  document.addEventListener('fullscreenchange', onFullscreenChange)
   // 阅卷记录常驻自动刷新：手机拍照提交后，即使二维码弹窗已关闭也能看到新记录
   recTimer = setInterval(() => { if (!mobileDlg.value && !document.hidden) pollRecords() }, 5000)
 })
@@ -1888,6 +1928,9 @@ onBeforeUnmount(() => {
   window.removeEventListener('resize', onNarrowResize)
   window.removeEventListener('scroll', repositionHint, true)
   window.removeEventListener('resize', repositionHint)
+  window.removeEventListener('keydown', onMarkEsc, true)
+  document.removeEventListener('fullscreenchange', onFullscreenChange)
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
 })
 </script>
 
@@ -1990,6 +2033,7 @@ onBeforeUnmount(() => {
 .mark-student-jump { display: inline-flex; align-items: center; gap: 6px; }
 .mark-jump-label { font-size: 12px; color: #909399; }
 .mark-student-select { width: 230px; }
+.mark-fullscreen-btn { margin-left: auto; }
 .mark-page-nav { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 10px; }
 .mark-body { display: flex; gap: 16px; align-items: flex-start; }
 .mark-img-area { flex: 1 1 auto; min-width: 0; display: flex; justify-content: center; }
@@ -2080,6 +2124,10 @@ onBeforeUnmount(() => {
 }
 .mark-qpanel-hint-title { font-size: 17px; color: #606266; font-weight: 600; }
 .mark-qpanel-hint-sub { font-size: 14px; color: #909399; margin-top: 8px; line-height: 1.6; }
+/* 全屏模式下放大原图与右侧讲解区，充分利用屏幕高度且不出现外层滚动 */
+.mark-wrap-full .mark-img { max-height: calc(100vh - 210px); }
+.mark-wrap-full .mark-side { max-height: calc(100vh - 210px); }
+.mark-wrap-full .mark-legend { display: none; }
 @media (max-width: 1100px) {
   .mark-body { flex-wrap: wrap; }
   .mark-side { flex: 1 1 100%; max-width: none; max-height: none; }
