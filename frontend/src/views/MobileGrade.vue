@@ -108,6 +108,7 @@
       </div>
       <div class="m-sub">考号 {{ result.studentNo || '未识别' }} · 姓名 {{ result.studentName || '未识别' }} · 班级 {{ result.className || '未识别' }}</div>
       <div class="m-sub">客观题 {{ result.objectiveScore }} 分 · {{ result.mode === 'fast' ? '快速截图模式' : '全部 OCR 模式' }}</div>
+      <button v-if="result.gradeId && result.inLibrary !== false" type="button" class="m-edit-no" @click="openFixDlg">✏️ 修改考号</button>
       <div v-if="showNextPagePrompt" class="m-next-page">
         <div class="m-next-page-title">📄 多页答题卡：已收第 {{ (result.pageIndex ?? 0) + 1 }} 页 / 共 {{ result.pageCount }} 页</div>
         <div class="m-next-page-text">请继续拍摄该生第 {{ (result.nextPageIndex ?? 0) + 1 }} 页，下一张会自动合并到记录 #{{ result.gradeId }}</div>
@@ -128,7 +129,7 @@
             ? '该考生不在考生库中，请核对是否为本库考生'
             : '考生信息识别不完整，请核对答题卡并修正' }}
         </div>
-        <button type="button" class="m-lib-fix" @click="openFixDlg">✏️ 修正考生信息</button>
+        <button type="button" class="m-lib-fix" @click="openFixDlg">✏️ 修改考号</button>
       </div>
       <div v-if="crops.length" class="m-crops">
         <div v-for="c in crops" :key="c.label" class="m-crop">
@@ -176,10 +177,23 @@
                 hint="请正对答题卡，把整张答题卡（含四角黑色定位方块）放入绿色线框内，避免倾斜、反光和遮挡"
                 @confirm="onFramedPhoto" />
 
-    <!-- 修正考生信息：从考生库中选择，不允许凭空录入 -->
+    <!-- 修改考号：可直接输入正确考号，也可从考生库选择 -->
     <div v-if="libDlg" class="m-modal-mask" @click.self="libDlg = false">
       <div class="m-modal">
-        <div class="m-modal-title">修正考生信息（记录 #{{ fixTargetId }}）</div>
+        <div class="m-modal-title">修改考号（记录 #{{ fixTargetId }}）</div>
+        <div class="m-muted" style="text-align:left;padding:0 0 8px">
+          当前：{{ result && result.studentNo && result.studentNo !== '未识别' ? result.studentNo : '未识别考号' }}
+          {{ result && result.studentName && result.studentName !== '待确认' ? ' · ' + result.studentName : '' }}
+        </div>
+        <label class="m-edit-label">正确考号（4~8 位数字，命中考生库会自动带出姓名/班级）</label>
+        <div class="m-fix-row">
+          <input v-model="fixNo" class="m-select" inputmode="numeric" maxlength="8"
+                 placeholder="请输入正确考号" @keyup.enter="saveFixNo" />
+          <button type="button" class="m-fix-save" :disabled="fixSaving" @click="saveFixNo">
+            {{ fixSaving ? '保存中…' : '保存' }}
+          </button>
+        </div>
+        <label class="m-edit-label">或从考生库选择</label>
         <input v-model="libKeyword" class="m-select" style="margin-bottom:8px"
                placeholder="搜索考号 / 姓名" @input="searchStudents" />
         <div class="m-lib-list">
@@ -315,15 +329,21 @@ const queueProgress = computed(() => {
   return Math.round(tasks.value.reduce((s, t) => s + taskProgress(t), 0) / tasks.value.length)
 })
 
-// ---------- 非考生库考生修正 ----------
+// ---------- 修改考号 / 考生信息 ----------
 const libDlg = ref(false)
 const libKeyword = ref('')
 const libStudents = ref([])
 let libSearchTimer = null
 const fixTargetId = ref(null)
+const fixNo = ref('')
+const fixSaving = ref(false)
 
 function openFixDlg() {
   fixTargetId.value = result.value?.gradeId || null
+  if (!fixTargetId.value) return
+  fixNo.value = result.value?.studentNo && result.value.studentNo !== '未识别' ? result.value.studentNo : ''
+  libKeyword.value = ''
+  libStudents.value = []
   libDlg.value = true
   searchStudents()
 }
@@ -336,18 +356,43 @@ function searchStudents() {
   }, 300)
 }
 
+/** 把修改后的考生信息同步到结果卡与已提交列表 */
+function applyFixedInfo(gs, studentNo) {
+  const r = result.value
+  if (!r || r.gradeId !== fixTargetId.value) return
+  r.studentNo = gs?.studentNo || studentNo || ''
+  r.studentName = gs?.studentName || ''
+  r.className = gs?.className || ''
+  r.inLibrary = !!(r.studentName && r.studentName !== '待确认')
+  const row = records.value.find(x => x.id === r.gradeId)
+  if (row) {
+    row.studentNo = r.studentNo
+    row.studentName = r.studentName
+    row.className = r.className
+  }
+}
+
+async function saveFixNo() {
+  if (!fixTargetId.value) return
+  const no = (fixNo.value || '').trim()
+  if (!no) { ElMessage.warning('请输入考号'); return }
+  if (!/^\d{4,8}$/.test(no)) { ElMessage.warning('考号应为 4~8 位数字'); return }
+  fixSaving.value = true
+  try {
+    const gs = await http.post(`/grading/${fixTargetId.value}/info`, { studentNo: no })
+    applyFixedInfo(gs, no)
+    ElMessage.success(gs?.studentName ? `已修改考号为 ${no}（${gs.studentName}）` : `已修改考号为 ${no}`)
+    libDlg.value = false
+    loadRecords()
+  } catch (e) { /* 拦截器已提示 */ } finally { fixSaving.value = false }
+}
+
 async function pickStudent(s) {
   try {
-    await http.post(`/grading/${fixTargetId.value}/info`, {
-      studentNo: s.studentNo, studentName: s.name, className: s.className || '',
-    })
-    ElMessage.success(`已修正为考生：${s.name}（${s.studentNo}）`)
+    const gs = await http.post(`/grading/${fixTargetId.value}/info`, { studentNo: s.studentNo })
+    applyFixedInfo(gs, s.studentNo)
+    ElMessage.success(`已修改为考生：${gs?.studentName || s.name}（${gs?.studentNo || s.studentNo}）`)
     libDlg.value = false
-    // 更新结果卡显示（考生库为准）
-    result.value.studentNo = s.studentNo
-    result.value.studentName = s.name
-    result.value.className = s.className || ''
-    result.value.inLibrary = true
     loadRecords()
   } catch (e) { /* 拦截器已提示 */ }
 }
@@ -681,6 +726,18 @@ onBeforeUnmount(() => {
 .m-score-num { font-size: 44px; font-weight: 700; color: #409eff; }
 .m-score-full { font-size: 16px; color: #909399; margin-left: 6px; }
 .m-sub { text-align: center; font-size: 12px; color: #606266; margin: 4px 0 8px; }
+.m-edit-no {
+  display: block; margin: 0 auto 8px; padding: 6px 14px;
+  border: 1px solid #b3d8ff; border-radius: 16px; background: #ecf5ff; color: #409eff;
+  font-size: 13px; font-family: inherit; cursor: pointer;
+}
+.m-fix-row { display: flex; gap: 8px; align-items: stretch; margin-bottom: 4px; }
+.m-fix-row .m-select { flex: 1; min-width: 0; }
+.m-fix-save {
+  flex: 0 0 auto; padding: 0 16px; border: 0; border-radius: 8px; background: #409eff; color: #fff;
+  font-size: 15px; font-weight: 600; font-family: inherit; cursor: pointer;
+}
+.m-fix-save:disabled { opacity: .6; }
 .m-counts { display: flex; justify-content: center; gap: 14px; font-size: 13px; margin-bottom: 10px; }
 .ok { color: #67c23a; } .bad { color: #f56c6c; } .warn { color: #e6a23c; } .muted { color: #909399; }
 .m-detail { border-top: 1px dashed #eee; padding-top: 6px; max-height: 300px; overflow-y: auto; }
