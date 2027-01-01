@@ -41,6 +41,17 @@ public class CustomSheetRequest {
         private Integer size;
         /** 原卷试卷图片上的框选区域（可选，仅自定义答题卡）；保存后该区域切图用于阅卷分析展示原题 */
         private PaperRegion paperRegion;
+        /** 逐小题配置（可选）：按大题内小题序号 1..count 一一对应，可分别设置分值与原卷区域 */
+        private List<SubItem> subItems;
+    }
+
+    /** 逐小题配置：分值覆盖大题每题分，原卷区域覆盖大题区域 */
+    @Data
+    public static class SubItem {
+        /** 该小题分值（为空时沿用大题每题分 score） */
+        private BigDecimal score;
+        /** 该小题在原卷图片上的框选区域（为空时沿用大题 paperRegion） */
+        private PaperRegion paperRegion;
     }
 
     /** 原卷切图区域：图片 token + 归一化坐标（0~1，相对图片左上角） */

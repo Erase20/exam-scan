@@ -69,6 +69,16 @@ public class AnswerSheetController {
                 : ResponseEntity.ok().contentType(MediaType.IMAGE_JPEG).body(b);
     }
 
+    /** 自定义答题卡保存的逐小题原卷区域切图（隐藏试卷 ID + 大题序号 + 大题内小题序号） */
+    @GetMapping("/paper-region/{paperId}/{sectionNo}/{sortNo}")
+    public ResponseEntity<byte[]> paperItemRegion(@PathVariable Long paperId,
+                                                  @PathVariable int sectionNo,
+                                                  @PathVariable int sortNo) {
+        byte[] b = service.loadPaperItemRegion(paperId, sectionNo, sortNo);
+        return b == null ? ResponseEntity.notFound().build()
+                : ResponseEntity.ok().contentType(MediaType.IMAGE_JPEG).body(b);
+    }
+
     /** 读取自定义答题卡配置，供编辑弹窗回填 */
     @GetMapping("/{id}/custom")
     public R<Map<String, Object>> customConfig(@PathVariable Long id) {

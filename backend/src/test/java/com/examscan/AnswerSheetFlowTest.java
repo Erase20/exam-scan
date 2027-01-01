@@ -19,6 +19,8 @@ import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -211,5 +213,187 @@ class AnswerSheetFlowTest {
         for (JsonNode row : paperData2.path("items")) {
             assertThat(row.has("paperCrop")).isFalse();
         }
+    }
+
+    @Test
+    void customAnswerSheetSubItemScoresWithoutPaper() throws Exception {
+        String tok = login();
+        jakarta.servlet.http.Cookie cookie = new jakarta.servlet.http.Cookie("EXAM_TOKEN", tok);
+
+        // 无试卷场景：逐小题设置不同分值
+        String body = "{\"title\":\"逐小题分值测试卡\",\"pageCount\":1,\"sections\":["
+                + "{\"sectionName\":\"选择题\",\"qType\":\"CHOICE\",\"count\":2,\"score\":5,"
+                + "\"subItems\":[{\"score\":3},{\"score\":7}]},"
+                + "{\"sectionName\":\"解答题\",\"qType\":\"ANSWER\",\"count\":2,\"score\":10,"
+                + "\"subItems\":[{\"score\":8},{\"score\":12}]}]}";
+        MvcResult cr = mvc.perform(post("/api/answer-sheet/custom").cookie(cookie)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andReturn();
+        JsonNode data = om.readTree(cr.getResponse().getContentAsString(StandardCharsets.UTF_8)).path("data");
+        long sheetId = data.path("id").asLong();
+        long paperId = data.path("paperId").asLong();
+        JsonNode layout = om.readTree(data.path("layoutJson").asText());
+        JsonNode cells = layout.path("cells");
+        assertThat(cells.size()).isEqualTo(4);
+        assertThat(cells.get(0).path("score").decimalValue()).isEqualByComparingTo("3");
+        assertThat(cells.get(1).path("score").decimalValue()).isEqualByComparingTo("7");
+        assertThat(cells.get(2).path("score").decimalValue()).isEqualByComparingTo("8");
+        assertThat(cells.get(3).path("score").decimalValue()).isEqualByComparingTo("12");
+
+        // 隐藏试卷总分与明细分值一致，且不产生原卷切图
+        MvcResult pr = mvc.perform(get("/api/paper/" + paperId).cookie(cookie))
+                .andExpect(status().isOk()).andReturn();
+        JsonNode paperData = om.readTree(pr.getResponse().getContentAsString(StandardCharsets.UTF_8)).path("data");
+        assertThat(paperData.path("paper").path("totalScore").decimalValue()).isEqualByComparingTo("30");
+        Map<String, java.math.BigDecimal> scores = new HashMap<>();
+        for (JsonNode row : paperData.path("items")) {
+            assertThat(row.has("paperCrop")).isFalse();
+            JsonNode it = row.path("item");
+            scores.put(it.path("sectionNo").asInt() + "|" + it.path("sortNo").asInt(),
+                    it.path("score").decimalValue());
+        }
+        assertThat(scores.get("1|1")).isEqualByComparingTo("3");
+        assertThat(scores.get("1|2")).isEqualByComparingTo("7");
+        assertThat(scores.get("2|1")).isEqualByComparingTo("8");
+        assertThat(scores.get("2|2")).isEqualByComparingTo("12");
+
+        MvcResult ans = mvc.perform(get("/api/answer-sheet/" + sheetId + "/answers").cookie(cookie))
+                .andExpect(status().isOk()).andReturn();
+        JsonNode ansData = om.readTree(ans.getResponse().getContentAsString(StandardCharsets.UTF_8)).path("data");
+        assertThat(ansData.path("items").get(0).path("score").decimalValue()).isEqualByComparingTo("3");
+        assertThat(ansData.path("items").get(3).path("score").decimalValue()).isEqualByComparingTo("12");
+    }
+
+    @Test
+    void customAnswerSheetSubItemCropsAndScores() throws Exception {
+        String tok = login();
+        jakarta.servlet.http.Cookie cookie = new jakarta.servlet.http.Cookie("EXAM_TOKEN", tok);
+
+        BufferedImage img = new BufferedImage(800, 1200, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = img.createGraphics();
+        g.setColor(Color.WHITE);
+        g.fillRect(0, 0, 800, 1200);
+        g.setColor(Color.BLUE);
+        g.fillRect(40, 60, 200, 180);
+        g.setColor(Color.RED);
+        g.fillRect(320, 120, 300, 180);
+        g.dispose();
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        ImageIO.write(img, "png", bos);
+        MvcResult up = mvc.perform(multipart("/api/answer-sheet/paper-image")
+                        .file(new MockMultipartFile("file", "paper.png", "image/png", bos.toByteArray()))
+                        .cookie(cookie))
+                .andExpect(status().isOk()).andReturn();
+        String token = om.readTree(up.getResponse().getContentAsString(StandardCharsets.UTF_8))
+                .path("data").path("token").asText();
+
+        // 有试卷场景：第 1 大题有大题区域 + 两个逐小题区域（含分值），第 2 大题不框选
+        String body = "{\"title\":\"逐小题原卷切图测试卡\",\"pageCount\":1,"
+                + "\"paperImages\":[{\"token\":\"" + token + "\"}],\"sections\":["
+                + "{\"sectionName\":\"选择题\",\"qType\":\"CHOICE\",\"count\":2,\"score\":5,"
+                + "\"paperRegion\":{\"image\":\"" + token + "\",\"x\":0.05,\"y\":0.05,\"w\":0.8,\"h\":0.3},"
+                + "\"subItems\":["
+                + "{\"score\":3,\"paperRegion\":{\"image\":\"" + token + "\",\"x\":0.05,\"y\":0.05,\"w\":0.28,\"h\":0.18}},"
+                + "{\"score\":7}]},"
+                + "{\"sectionName\":\"解答题\",\"qType\":\"ANSWER\",\"count\":1,\"score\":10}]}";
+        MvcResult cr = mvc.perform(post("/api/answer-sheet/custom").cookie(cookie)
+                        .contentType(MediaType.APPLICATION_JSON).content(body))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0))
+                .andReturn();
+        JsonNode data = om.readTree(cr.getResponse().getContentAsString(StandardCharsets.UTF_8)).path("data");
+        long sheetId = data.path("id").asLong();
+        long paperId = data.path("paperId").asLong();
+
+        // 逐小题切图：第 1 小题用自己区域，第 2 小题继承大题区域
+        MvcResult crop1 = mvc.perform(get("/api/answer-sheet/paper-region/" + paperId + "/1/1").cookie(cookie))
+                .andExpect(status().isOk()).andReturn();
+        assertThat(crop1.getResponse().getContentType()).contains("image/jpeg");
+        assertThat(crop1.getResponse().getContentAsByteArray().length).isGreaterThan(200);
+        MvcResult crop2 = mvc.perform(get("/api/answer-sheet/paper-region/" + paperId + "/1/2").cookie(cookie))
+                .andExpect(status().isOk()).andReturn();
+        assertThat(crop2.getResponse().getContentAsByteArray().length).isGreaterThan(200);
+        assertThat(crop1.getResponse().getContentAsByteArray()).isNotEqualTo(crop2.getResponse().getContentAsByteArray());
+        mvc.perform(get("/api/answer-sheet/paper-region/" + paperId + "/2/1").cookie(cookie))
+                .andExpect(status().isNotFound());
+
+        // 试卷详情：逐小题 paperCrop 与分值一一对应，未框选题无切图
+        MvcResult pr = mvc.perform(get("/api/paper/" + paperId).cookie(cookie))
+                .andExpect(status().isOk()).andReturn();
+        JsonNode paperData = om.readTree(pr.getResponse().getContentAsString(StandardCharsets.UTF_8)).path("data");
+        assertThat(paperData.path("paper").path("totalScore").decimalValue()).isEqualByComparingTo("20");
+        Map<String, String> crops = new HashMap<>();
+        Map<String, java.math.BigDecimal> scores = new HashMap<>();
+        for (JsonNode row : paperData.path("items")) {
+            JsonNode it = row.path("item");
+            String k = it.path("sectionNo").asInt() + "|" + it.path("sortNo").asInt();
+            scores.put(k, it.path("score").decimalValue());
+            if (row.has("paperCrop")) {
+                crops.put(k, row.path("paperCrop").asText());
+            }
+        }
+        assertThat(scores.get("1|1")).isEqualByComparingTo("3");
+        assertThat(scores.get("1|2")).isEqualByComparingTo("7");
+        assertThat(scores.get("2|1")).isEqualByComparingTo("10");
+        assertThat(crops.get("1|1")).contains("/api/answer-sheet/paper-region/" + paperId + "/1/1");
+        assertThat(crops.get("1|2")).contains("/api/answer-sheet/paper-region/" + paperId + "/1/2");
+        assertThat(crops).doesNotContainKey("2|1");
+
+        // 编辑回填逐小题配置
+        MvcResult cfgR = mvc.perform(get("/api/answer-sheet/" + sheetId + "/custom").cookie(cookie))
+                .andExpect(status().isOk()).andReturn();
+        JsonNode cfgData = om.readTree(cfgR.getResponse().getContentAsString(StandardCharsets.UTF_8)).path("data");
+        JsonNode sub0 = cfgData.path("sections").get(0).path("subItems");
+        assertThat(sub0.size()).isEqualTo(2);
+        assertThat(sub0.get(0).path("score").decimalValue()).isEqualByComparingTo("3");
+        assertThat(sub0.get(0).path("paperRegion").path("x").asDouble()).isCloseTo(0.05, org.assertj.core.data.Offset.offset(0.0001));
+        assertThat(sub0.get(1).path("score").decimalValue()).isEqualByComparingTo("7");
+        assertThat(sub0.get(1).has("paperRegion")).isFalse();
+
+        // 编辑：调整第 1 小题分值与区域，并给第 2 大题逐小题设分值
+        String body2 = "{\"title\":\"逐小题原卷切图测试卡\",\"pageCount\":1,"
+                + "\"paperImages\":[{\"token\":\"" + token + "\"}],\"sections\":["
+                + "{\"sectionName\":\"选择题\",\"qType\":\"CHOICE\",\"count\":2,\"score\":5,"
+                + "\"paperRegion\":{\"image\":\"" + token + "\",\"x\":0.05,\"y\":0.05,\"w\":0.8,\"h\":0.3},"
+                + "\"subItems\":["
+                + "{\"score\":4,\"paperRegion\":{\"image\":\"" + token + "\",\"x\":0.4,\"y\":0.1,\"w\":0.3,\"h\":0.2}},"
+                + "{\"score\":6}]},"
+                + "{\"sectionName\":\"解答题\",\"qType\":\"ANSWER\",\"count\":1,\"score\":10,"
+                + "\"subItems\":[{\"score\":12}]}]}";
+        mvc.perform(put("/api/answer-sheet/" + sheetId + "/custom").cookie(cookie)
+                        .contentType(MediaType.APPLICATION_JSON).content(body2))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(0));
+        MvcResult pr2 = mvc.perform(get("/api/paper/" + paperId).cookie(cookie))
+                .andExpect(status().isOk()).andReturn();
+        JsonNode paperData2 = om.readTree(pr2.getResponse().getContentAsString(StandardCharsets.UTF_8)).path("data");
+        assertThat(paperData2.path("paper").path("totalScore").decimalValue()).isEqualByComparingTo("22");
+        for (JsonNode row : paperData2.path("items")) {
+            JsonNode it = row.path("item");
+            String k = it.path("sectionNo").asInt() + "|" + it.path("sortNo").asInt();
+            if ("1|1".equals(k)) {
+                assertThat(it.path("score").decimalValue()).isEqualByComparingTo("4");
+                assertThat(row.path("paperCrop").asText()).contains("/paper-region/" + paperId + "/1/1");
+            } else if ("2|1".equals(k)) {
+                assertThat(it.path("score").decimalValue()).isEqualByComparingTo("12");
+                assertThat(row.has("paperCrop")).isFalse();
+            }
+        }
+
+        // 编辑去掉所有原卷图片与逐小题配置：所有切图与上传图片清理
+        String body3 = "{\"title\":\"逐小题原卷切图测试卡\",\"pageCount\":1,\"paperImages\":[],\"sections\":["
+                + "{\"sectionName\":\"选择题\",\"qType\":\"CHOICE\",\"count\":2,\"score\":5},"
+                + "{\"sectionName\":\"解答题\",\"qType\":\"ANSWER\",\"count\":1,\"score\":10}]}";
+        mvc.perform(put("/api/answer-sheet/" + sheetId + "/custom").cookie(cookie)
+                        .contentType(MediaType.APPLICATION_JSON).content(body3))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.code").value(0));
+        mvc.perform(get("/api/answer-sheet/paper-region/" + paperId + "/1/1").cookie(cookie))
+                .andExpect(status().isNotFound());
+        mvc.perform(get("/api/answer-sheet/paper-region/" + paperId + "/1").cookie(cookie))
+                .andExpect(status().isNotFound());
+        mvc.perform(get("/api/answer-sheet/paper-image/" + token).cookie(cookie))
+                .andExpect(status().isNotFound());
     }
 }

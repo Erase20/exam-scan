@@ -86,7 +86,7 @@
 
         <div class="sec-head">
           <span class="sec-title">原卷试卷图片（可选）</span>
-          <span class="custom-hint">导入原试卷图片后在图上拖动框选区域，每个区域对应一个大题；保存的切图会在阅卷「答题卡原图」分析时作为原题显示</span>
+          <span class="custom-hint">导入原试卷图片后在图上拖动框选区域，可按大题或逐小题切分；保存的切图与分值会在阅卷「答题卡原图」分析中一一对应</span>
           <el-upload class="paper-upload" :show-file-list="false" :auto-upload="false" accept="image/*" multiple
                      :on-change="onPaperFileChange">
             <el-button size="small" type="primary" :loading="uploadingPaper">＋ 导入试卷图片</el-button>
@@ -103,32 +103,29 @@
               </el-button>
             </div>
             <span class="custom-hint paper-tab-tip">
-              在图片空白处按住鼠标左键拖动可框选新区域；点击已有框可选中对应大题，再到下方设置题型、小题数与分值
+              在图片空白处按住鼠标左键拖动可框选新区域；点击已有框可选中对应大题/小题，再到下方设置题型、分值与原卷切图
             </span>
           </div>
           <div v-if="curPaper" class="region-stage-wrap">
             <div ref="regionStageRef" class="region-stage" :class="{ 'is-drawing': drawing.active }"
                  @mousedown="onRegionMouseDown" @dragstart.prevent>
               <img :src="curPaper.url" class="region-img" alt="原卷试卷" draggable="false" />
-              <div v-for="r in curRegions" :key="'rg' + r.idx" class="region-box"
-                   :class="{ active: activeSecIdx === r.idx }"
-                   :style="regionStyle(r.sec.paperRegion)" @mousedown.stop="onRegionBoxMouseDown($event, r.idx)">
-                <span class="region-label">
-                  {{ r.idx + 1 }}. {{ Q_TYPE_LABELS[r.sec.qType] || r.sec.qType || '未选题型' }}
-                  {{ r.sec.count }}题×{{ r.sec.score }}分
-                </span>
+              <div v-for="r in curRegions" :key="r.key" class="region-box"
+                   :class="{ active: activeSecIdx === r.secIdx && (r.subIdx == null || activeSubIdx === r.subIdx) }"
+                   :style="regionStyle(r.region)" @mousedown.stop="onRegionBoxMouseDown($event, r.secIdx, r.subIdx)">
+                <span class="region-label">{{ r.label }}</span>
               </div>
               <div v-if="drawing.active" class="region-box region-draft" :style="regionStyle(drawing)" />
             </div>
           </div>
           <div class="region-tip">
             <template v-if="reboxIndex != null">
-              <b class="region-rebox-tip">正在为第 {{ reboxIndex + 1 }} 个大题
-                {{ hasRegion(reboxIndex) ? '重新框选' : '框选' }}原卷区域：在当前图片上拖动鼠标框出范围</b>
+              <b class="region-rebox-tip">正在为 {{ reboxTargetLabel }}
+                {{ reboxHasRegion ? '重新框选' : '框选' }}原卷区域：在当前图片上拖动鼠标框出范围</b>
               <el-button link type="primary" size="small" @click="cancelRebox">取消</el-button>
             </template>
             <template v-else>
-              拖动框选新区域会自动在下方新增大题；可先在下方“大题设置”添加大题，再点“框选原卷区域”为其指定切图。
+              拖动框选新区域会自动在下方新增大题；可先在下方“大题设置”添加大题并开启“逐小题设置”，再逐题框选原卷区域与分值。
             </template>
           </div>
         </div>
@@ -149,10 +146,10 @@
             <el-input v-model="sec.sectionName" placeholder="大题名称（默认同题型）" maxlength="100" style="width:170px" />
             <span class="sec-label">小题数</span>
             <el-input-number v-model="sec.count" :min="1" :max="300" :step="1"
-                             controls-position="right" style="width:105px" />
+                             controls-position="right" style="width:105px" @change="onSectionCountChange(sec)" />
             <span class="sec-label">每题分</span>
             <el-input-number v-model="sec.score" :min="0.5" :max="1000" :step="0.5" :precision="1"
-                             controls-position="right" style="width:105px" />
+                             controls-position="right" style="width:105px" @change="onSectionScoreChange(sec)" />
             <span class="sec-sub">小计 {{ fmtScore(secSubtotal(sec)) }} 分</span>
             <el-button size="small" text :disabled="idx === 0" title="上移" @click="moveCustomSection(idx, -1)">↑</el-button>
             <el-button size="small" text :disabled="idx === customForm.sections.length - 1" title="下移"
@@ -187,6 +184,48 @@
                 框选原卷区域
               </el-button>
             </template>
+          </div>
+          <div class="sec-row sec-row2">
+            <span class="sec-label">逐小题设置</span>
+            <el-button size="small" :type="sec.subItems?.length ? 'primary' : ''" plain
+                       @click.stop="toggleSubItems(idx)">
+              {{ sec.subItems?.length ? `已细分 ${sec.subItems.length} 题（分值/原卷区域）` : '开启逐小题分值 / 原卷区域' }}
+            </el-button>
+            <span class="custom-hint">
+              {{ sec.subItems?.length
+                ? '每道小题可设独立分值与原卷切图；未单独框选时沿用上方大题区域，阅卷原图弹窗与分值逐题对应'
+                : '不开启时本大题所有小题共用每题分与大题切图（无试卷时也可开启逐小题分值）' }}
+            </span>
+          </div>
+          <div v-if="sec.subItems?.length" class="subitem-panel">
+            <div class="subitem-head">
+              <span>逐小题分值与原卷区域 · {{ sec.subItems.length }} 小题共 {{ fmtScore(secSubtotal(sec)) }} 分</span>
+              <el-button v-if="paperImages.length && hasRegion(idx)" size="small" text type="primary"
+                         @click.stop="splitSectionRegion(idx)">按小题数均分大题区域</el-button>
+              <el-button size="small" text type="primary" @click.stop="applySectionScoreToSubs(idx)">统一为每题分</el-button>
+            </div>
+            <div class="subitem-grid">
+              <div v-for="(sub, si) in sec.subItems" :key="si" class="subitem-row"
+                   :class="{ 'subitem-active': activeSecIdx === idx && activeSubIdx === si }"
+                   @click.stop="activeSecIdx = idx; activeSubIdx = si">
+                <span class="subitem-no">第 {{ si + 1 }} 小题</span>
+                <span class="sec-label">分值</span>
+                <el-input-number v-model="sub.score" :min="0.5" :max="1000" :step="0.5" :precision="1"
+                                 size="small" controls-position="right" style="width:94px" />
+                <span class="sec-label">原卷区域</span>
+                <template v-if="sub.paperRegion?.image">
+                  <el-tag size="small" type="success">第 {{ paperImageNo(sub.paperRegion.image) }} 张图</el-tag>
+                  <el-button size="small" text type="primary" @click.stop="locateSubRegion(idx, si)">查看</el-button>
+                  <el-button size="small" text type="primary" @click.stop="startRebox(idx, si)">重框</el-button>
+                  <el-button size="small" text type="danger" @click.stop="clearSubRegion(idx, si)">清除</el-button>
+                </template>
+                <template v-else>
+                  <span class="custom-hint">{{ paperImages.length ? (hasRegion(idx) ? '沿用大题区域' : '未框选') : '无试卷图片' }}</span>
+                  <el-button v-if="paperImages.length" size="small" text type="primary"
+                             @click.stop="startRebox(idx, si)">框选</el-button>
+                </template>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -295,7 +334,12 @@ const customDlg = ref(false); const customEditingId = ref(null); const customSav
 const customForm = reactive({ title: '', pageCount: 1, sections: [] })
 
 const isBubble = sec => sec.qType === 'CHOICE' || sec.qType === 'JUDGE'
-const secSubtotal = sec => (Number(sec.count) || 0) * (Number(sec.score) || 0)
+const secSubtotal = sec => {
+  if (Array.isArray(sec.subItems) && sec.subItems.length) {
+    return sec.subItems.reduce((s, x) => s + (Number(x.score) || 0), 0)
+  }
+  return (Number(sec.count) || 0) * (Number(sec.score) || 0)
+}
 const fmtScore = n => {
   const v = Number(n) || 0
   return Math.round(v * 100) / 100
@@ -351,20 +395,78 @@ function addCustomSection() {
 }
 function removeCustomSection(idx) {
   customForm.sections.splice(idx, 1)
-  if (reboxIndex.value === idx) reboxIndex.value = null
+  if (reboxIndex.value === idx) cancelRebox()
   else if (reboxIndex.value != null && reboxIndex.value > idx) reboxIndex.value--
-  if (activeSecIdx.value === idx) activeSecIdx.value = -1
+  if (activeSecIdx.value === idx) { activeSecIdx.value = -1; activeSubIdx.value = -1 }
 }
 function moveCustomSection(idx, dir) {
   const to = idx + dir
   if (to < 0 || to >= customForm.sections.length) return
   const arr = customForm.sections
   ;[arr[idx], arr[to]] = [arr[to], arr[idx]]
-  reboxIndex.value = null
+  cancelRebox()
   activeSecIdx.value = -1
+  activeSubIdx.value = -1
 }
 function addOnePage() {
   customForm.pageCount = Math.min(64, (Number(customForm.pageCount) || 1) + 1)
+}
+
+/* 逐小题分值与原卷区域（有试卷/无试卷均支持分值，有试卷时支持逐题框选切图） */
+function syncSubItems(sec) {
+  if (!sec) return
+  const count = Math.max(1, Math.min(300, Number(sec.count) || 1))
+  const def = Number(sec.score) || 1
+  const old = Array.isArray(sec.subItems) ? sec.subItems : []
+  sec.subItems = Array.from({ length: count }, (_, i) => {
+    const prev = old[i]
+    const item = { score: prev ? (Number(prev.score) || def) : def }
+    if (prev?.paperRegion?.image) item.paperRegion = { ...prev.paperRegion }
+    return item
+  })
+}
+function toggleSubItems(idx) {
+  const sec = customForm.sections[idx]
+  if (!sec) return
+  if (Array.isArray(sec.subItems) && sec.subItems.length) {
+    sec.subItems = []
+    if (reboxIndex.value === idx && reboxSubIdx.value != null) cancelRebox()
+    if (activeSecIdx.value === idx) activeSubIdx.value = -1
+  } else {
+    syncSubItems(sec)
+    activeSecIdx.value = idx
+    activeSubIdx.value = 0
+  }
+}
+function onSectionCountChange(sec) {
+  if (Array.isArray(sec.subItems) && sec.subItems.length) syncSubItems(sec)
+}
+function onSectionScoreChange(sec) {
+  if (Array.isArray(sec.subItems) && sec.subItems.length) {
+    const def = Number(sec.score) || 1
+    for (const sub of sec.subItems) sub.score = def
+  }
+}
+function applySectionScoreToSubs(idx) {
+  onSectionScoreChange(customForm.sections[idx])
+}
+function splitSectionRegion(idx) {
+  const sec = customForm.sections[idx]
+  const reg = normRegion(sec?.paperRegion)
+  if (!sec || !reg) { ElMessage.warning('请先为该大题框选原卷区域'); return }
+  if (!paperImages.value.some(im => im.token === reg.image)) {
+    ElMessage.warning('请先切换到大题区域所在的试卷图片'); return
+  }
+  syncSubItems(sec)
+  const n = sec.subItems.length
+  for (let i = 0; i < n; i++) {
+    const y = round4(reg.y + reg.h * i / n)
+    const h = round4(Math.min(1 - y, reg.h / n))
+    sec.subItems[i].paperRegion = { image: reg.image, x: round4(reg.x), y, w: round4(reg.w), h }
+  }
+  activeSecIdx.value = idx
+  activeSubIdx.value = 0
+  ElMessage.success(`已按 ${n} 道小题等分大题区域，可逐题微调框选与分值`)
 }
 
 /* ---------- 原卷试卷图片与区域框选（仅自定义答题卡） ---------- */
@@ -373,15 +475,54 @@ const curPaperToken = ref('')
 const uploadingPaper = ref(false)
 const regionStageRef = ref(null)
 const reboxIndex = ref(null)       // 正在框选/重新框选的大题下标
+const reboxSubIdx = ref(null)      // 正在框选的逐小题下标（null 表示大题整体）
 const activeSecIdx = ref(-1)       // 当前选中的大题（与框选区域高亮联动）
+const activeSubIdx = ref(-1)       // 当前选中的小题
 const drawing = reactive({ active: false, x: 0, y: 0, w: 0, h: 0 })
 let dragStart = null
 
 const curPaper = computed(() =>
   paperImages.value.find(im => im.token === curPaperToken.value) || null)
-const curRegions = computed(() =>
-  customForm.sections.map((sec, idx) => ({ sec, idx }))
-    .filter(r => r.sec.paperRegion?.image && r.sec.paperRegion.image === curPaperToken.value))
+const curRegions = computed(() => {
+  const out = []
+  customForm.sections.forEach((sec, secIdx) => {
+    const subs = Array.isArray(sec.subItems) ? sec.subItems : []
+    const hasSubRegions = subs.some(x => x.paperRegion?.image && x.paperRegion.image === curPaperToken.value)
+    if (!hasSubRegions) {
+      if (sec.paperRegion?.image && sec.paperRegion.image === curPaperToken.value) {
+        out.push({
+          key: 's' + secIdx, secIdx, subIdx: null, region: sec.paperRegion,
+          label: `${secIdx + 1}. ${Q_TYPE_LABELS[sec.qType] || sec.qType || '未选题型'} ${sec.count}题×${fmtScore(secSubtotal(sec))}分`,
+        })
+      }
+      return
+    }
+    subs.forEach((sub, subIdx) => {
+      if (sub.paperRegion?.image && sub.paperRegion.image === curPaperToken.value) {
+        out.push({
+          key: 'i' + secIdx + '-' + subIdx, secIdx, subIdx, region: sub.paperRegion,
+          label: `${secIdx + 1}.${subIdx + 1} ${fmtScore(sub.score)}分`,
+        })
+      }
+    })
+  })
+  return out
+})
+const reboxTargetLabel = computed(() => {
+  if (reboxIndex.value == null) return ''
+  const sec = customForm.sections[reboxIndex.value]
+  const name = sec?.sectionName || Q_TYPE_LABELS[sec?.qType] || '大题'
+  return `第 ${reboxIndex.value + 1} 个大题「${name}」` +
+    (reboxSubIdx.value != null ? ` 第 ${reboxSubIdx.value + 1} 小题` : '（整体）')
+})
+const reboxHasRegion = computed(() => {
+  if (reboxIndex.value == null) return false
+  const sec = customForm.sections[reboxIndex.value]
+  const reg = reboxSubIdx.value != null
+    ? sec?.subItems?.[reboxSubIdx.value]?.paperRegion
+    : sec?.paperRegion
+  return !!(reg?.image)
+})
 const hasRegion = idx => !!(customForm.sections[idx]?.paperRegion?.image)
 const paperImageNo = token => {
   const i = paperImages.value.findIndex(im => im.token === token)
@@ -440,50 +581,74 @@ function removePaperImage(token) {
   paperImages.value = paperImages.value.filter(im => im.token !== token)
   for (const sec of customForm.sections) {
     if (sec.paperRegion && sec.paperRegion.image === token) delete sec.paperRegion
+    if (Array.isArray(sec.subItems)) {
+      for (const sub of sec.subItems) {
+        if (sub.paperRegion && sub.paperRegion.image === token) delete sub.paperRegion
+      }
+    }
   }
   if (curPaperToken.value === token) curPaperToken.value = paperImages.value[0]?.token || ''
-  if (reboxIndex.value != null) reboxIndex.value = null
+  if (reboxIndex.value != null) cancelRebox()
 }
-function selectRegionSection(idx) {
+function selectRegionSection(idx, subIdx = null) {
   activeSecIdx.value = idx
+  activeSubIdx.value = subIdx == null ? -1 : subIdx
   nextTick(() => document.getElementById('custom-sec-' + idx)?.scrollIntoView({ block: 'nearest' }))
 }
-function onRegionBoxMouseDown(e, idx) {
+function onRegionBoxMouseDown(e, secIdx, subIdx = null) {
   if (reboxIndex.value != null) {
     onRegionMouseDown(e)   // 重新框选时允许直接覆盖已有区域拖动
   } else {
-    selectRegionSection(idx)
+    selectRegionSection(secIdx, subIdx)
   }
 }
-function startRebox(idx) {
+function startRebox(idx, subIdx = null) {
   if (!paperImages.value.length) {
     ElMessage.warning('请先导入试卷图片')
     return
   }
   const sec = customForm.sections[idx]
-  if (sec?.paperRegion?.image && paperImages.value.some(im => im.token === sec.paperRegion.image)) {
-    curPaperToken.value = sec.paperRegion.image
+  const reg = subIdx != null ? sec?.subItems?.[subIdx]?.paperRegion : sec?.paperRegion
+  if (reg?.image && paperImages.value.some(im => im.token === reg.image)) {
+    curPaperToken.value = reg.image
   } else if (!curPaperToken.value) {
     curPaperToken.value = paperImages.value[0].token
   }
   activeSecIdx.value = idx
+  activeSubIdx.value = subIdx == null ? -1 : subIdx
   reboxIndex.value = idx
+  reboxSubIdx.value = subIdx
   nextTick(() => regionStageRef.value?.scrollIntoView({ block: 'nearest' }))
 }
-function cancelRebox() { reboxIndex.value = null }
+function cancelRebox() { reboxIndex.value = null; reboxSubIdx.value = null }
 function locateRegion(idx) {
   const sec = customForm.sections[idx]
   if (!sec?.paperRegion?.image) return
   if (paperImages.value.some(im => im.token === sec.paperRegion.image)) {
     curPaperToken.value = sec.paperRegion.image
   }
-  activeSecIdx.value = idx
+  selectRegionSection(idx)
+  nextTick(() => regionStageRef.value?.scrollIntoView({ block: 'nearest' }))
+}
+function locateSubRegion(idx, si) {
+  const sec = customForm.sections[idx]
+  const reg = sec?.subItems?.[si]?.paperRegion
+  if (!reg?.image) return
+  if (paperImages.value.some(im => im.token === reg.image)) {
+    curPaperToken.value = reg.image
+  }
+  selectRegionSection(idx, si)
   nextTick(() => regionStageRef.value?.scrollIntoView({ block: 'nearest' }))
 }
 function clearRegion(idx) {
   const sec = customForm.sections[idx]
   if (sec) delete sec.paperRegion
-  if (reboxIndex.value === idx) reboxIndex.value = null
+  if (reboxIndex.value === idx && reboxSubIdx.value == null) cancelRebox()
+}
+function clearSubRegion(idx, si) {
+  const sub = customForm.sections[idx]?.subItems?.[si]
+  if (sub) delete sub.paperRegion
+  if (reboxIndex.value === idx && reboxSubIdx.value === si) cancelRebox()
 }
 function eventPos(e) {
   const stage = regionStageRef.value
@@ -529,10 +694,21 @@ function onRegionMouseUp() {
   }
   if (reboxIndex.value != null && customForm.sections[reboxIndex.value]) {
     const idx = reboxIndex.value
-    customForm.sections[idx].paperRegion = normRegion(r)
+    const si = reboxSubIdx.value
+    const reg = normRegion(r)
+    if (si != null && customForm.sections[idx].subItems?.[si]) {
+      customForm.sections[idx].subItems[si].paperRegion = reg
+      activeSecIdx.value = idx
+      activeSubIdx.value = si
+      ElMessage.success(`已为第 ${idx + 1} 大题第 ${si + 1} 小题框选原卷区域`)
+    } else {
+      customForm.sections[idx].paperRegion = reg
+      activeSecIdx.value = idx
+      activeSubIdx.value = -1
+      ElMessage.success(`已为第 ${idx + 1} 个大题框选原卷区域`)
+    }
     reboxIndex.value = null
-    activeSecIdx.value = idx
-    ElMessage.success(`已为第 ${idx + 1} 个大题框选原卷区域`)
+    reboxSubIdx.value = null
     return
   }
   const prev = customForm.sections[customForm.sections.length - 1]
@@ -546,8 +722,9 @@ function onRegionMouseUp() {
 function onCustomDlgClosed() {
   dragStart = null
   drawing.active = false
-  reboxIndex.value = null
+  cancelRebox()
   activeSecIdx.value = -1
+  activeSubIdx.value = -1
 }
 function openCreateCustom() {
   customEditingId.value = null
@@ -556,8 +733,9 @@ function openCreateCustom() {
   customForm.sections = [newSection('CHOICE')]
   paperImages.value = []
   curPaperToken.value = ''
-  reboxIndex.value = null
+  cancelRebox()
   activeSecIdx.value = -1
+  activeSubIdx.value = -1
   drawing.active = false
   dragStart = null
   customDlg.value = true
@@ -590,12 +768,26 @@ async function openEditCustom(row) {
           imgs.push({ token: reg.image, url: `/api/answer-sheet/paper-image/${reg.image}` })
         }
       }
+      if (Array.isArray(s.subItems) && s.subItems.length) {
+        sec.subItems = s.subItems.map(x => {
+          const sub = { score: Number(x.score) || Number(sec.score) || 1 }
+          const sreg = normRegion(x.paperRegion)
+          if (sreg) {
+            sub.paperRegion = sreg
+            if (!imgs.some(im => im.token === sreg.image)) {
+              imgs.push({ token: sreg.image, url: `/api/answer-sheet/paper-image/${sreg.image}` })
+            }
+          }
+          return sub
+        })
+      }
       return sec
     })
     paperImages.value = imgs
     curPaperToken.value = imgs[0]?.token || ''
-    reboxIndex.value = null
+    cancelRebox()
     activeSecIdx.value = -1
+    activeSubIdx.value = -1
     drawing.active = false
     dragStart = null
     customDlg.value = true
@@ -620,6 +812,15 @@ async function saveCustom() {
       ElMessage.warning(`第 ${i + 1} 个大题的每题分数必须大于 0`)
       return
     }
+    if (Array.isArray(s.subItems) && s.subItems.length) {
+      for (let j = 0; j < s.subItems.length; j++) {
+        const sub = s.subItems[j]
+        if (!sub.score || Number(sub.score) <= 0) {
+          ElMessage.warning(`第 ${i + 1} 大题第 ${j + 1} 小题的分值必须大于 0`)
+          return
+        }
+      }
+    }
   }
   const payload = {
     title: (customForm.title || '').trim(),
@@ -637,6 +838,16 @@ async function saveCustom() {
         x: round4(s.paperRegion.x), y: round4(s.paperRegion.y),
         w: round4(s.paperRegion.w), h: round4(s.paperRegion.h),
       } : null,
+      subItems: (Array.isArray(s.subItems) && s.subItems.length)
+        ? s.subItems.slice(0, Number(s.count)).map(sub => ({
+            score: Number(sub.score) || Number(s.score),
+            paperRegion: sub.paperRegion?.image ? {
+              image: sub.paperRegion.image,
+              x: round4(sub.paperRegion.x), y: round4(sub.paperRegion.y),
+              w: round4(sub.paperRegion.w), h: round4(sub.paperRegion.h),
+            } : null,
+          }))
+        : null,
     })),
   }
   customSaving.value = true
@@ -999,4 +1210,20 @@ onBeforeUnmount(() => {
 }
 .region-rebox-tip { color: #e6a23c; }
 .sec-card-active { border-color: #409eff; background: #f5f9ff; }
+.subitem-panel {
+  margin-top: 8px; padding: 8px 10px; border: 1px solid #d9ecff;
+  background: #fff; border-radius: 5px;
+}
+.subitem-head {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  font-size: 12px; color: #409eff; font-weight: 600; margin-bottom: 6px;
+}
+.subitem-grid { display: flex; flex-direction: column; gap: 4px; max-height: 220px; overflow-y: auto; }
+.subitem-row {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 4px 6px; border-radius: 4px; font-size: 12px;
+}
+.subitem-row:hover { background: #f5f9ff; }
+.subitem-row.subitem-active { background: #ecf5ff; }
+.subitem-no { min-width: 68px; font-weight: 600; color: #303133; }
 </style>

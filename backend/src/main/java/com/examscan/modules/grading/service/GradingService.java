@@ -2039,6 +2039,77 @@ public class GradingService {
     }
 
     /**
+     * 自定义答题卡修改逐小题分值后，同步已有阅卷记录的满分、得分上限与总分。
+     * 客观题答对时得分跟随新满分；主观题仅同步满分并把已给分限制在新满分以内，不覆盖教师已给分。
+     */
+    @Transactional(rollbackFor = Exception.class)
+    public int syncCustomScores(Long paperId, Map<Long, BigDecimal> scoresByItem) {
+        if (paperId == null || scoresByItem == null || scoresByItem.isEmpty()) {
+            return 0;
+        }
+        List<GradeSheet> sheets = gradeSheetMapper.selectList(new LambdaQueryWrapper<GradeSheet>()
+                .eq(GradeSheet::getPaperId, paperId));
+        int updated = 0;
+        for (GradeSheet gs : sheets) {
+            if (gs.getDetailJson() == null || gs.getDetailJson().isBlank()) {
+                continue;
+            }
+            List<Map<String, Object>> details;
+            try {
+                details = json.readValue(gs.getDetailJson(), new TypeReference<List<Map<String, Object>>>() {
+                });
+            } catch (Exception e) {
+                log.warn("自定义答题卡分值同步解析明细失败 gradeId={}: {}", gs.getId(), e.getMessage());
+                continue;
+            }
+            boolean any = false;
+            BigDecimal objSum = BigDecimal.ZERO, subjSum = BigDecimal.ZERO;
+            for (Map<String, Object> d : details) {
+                Long pid = toLong(d.get("paperItemId"));
+                BigDecimal newScore = pid == null ? null : scoresByItem.get(pid);
+                if (newScore != null) {
+                    BigDecimal oldScore = toBigDecimal(d.get("score"));
+                    if (newScore.compareTo(oldScore) != 0) {
+                        d.put("score", newScore);
+                        any = true;
+                    }
+                    BigDecimal got = toBigDecimal(d.get("gotScore"));
+                    if ("CORRECT".equals(String.valueOf(d.get("verdict")))) {
+                        if (got.compareTo(newScore) != 0) {
+                            d.put("gotScore", newScore);
+                            any = true;
+                        }
+                    } else if ("MANUAL".equals(String.valueOf(d.get("verdict")))
+                            && got.compareTo(newScore) > 0) {
+                        d.put("gotScore", newScore);
+                        any = true;
+                    }
+                }
+                BigDecimal got = toBigDecimal(d.get("gotScore"));
+                if ("MANUAL".equals(String.valueOf(d.get("verdict")))) {
+                    subjSum = subjSum.add(got);
+                } else {
+                    objSum = objSum.add(got);
+                }
+            }
+            if (!any) {
+                continue;
+            }
+            try {
+                gs.setDetailJson(json.writeValueAsString(details));
+                gs.setObjectiveScore(objSum.setScale(1, RoundingMode.HALF_UP));
+                gs.setSubjectiveScore(subjSum.setScale(1, RoundingMode.HALF_UP));
+                gs.setTotalScore(objSum.add(subjSum).setScale(1, RoundingMode.HALF_UP));
+                gradeSheetMapper.updateById(gs);
+                updated++;
+            } catch (Exception e) {
+                log.warn("自定义答题卡分值同步写回失败 gradeId={}: {}", gs.getId(), e.getMessage());
+            }
+        }
+        return updated;
+    }
+
+    /**
      * 自定义答题卡旧阅卷记录缺少参考答案时，从当前答题卡布局按题目明细 id 回填，
      * 仅补空值、不覆盖已有答案（答案变更由 regradeCustomAnswers 处理）。
      */

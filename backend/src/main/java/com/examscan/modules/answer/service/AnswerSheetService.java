@@ -449,6 +449,12 @@ public class AnswerSheetService {
                 .eq(PaperItem::getPaperId, paper.getId())
                 .orderByAsc(PaperItem::getSectionNo)
                 .orderByAsc(PaperItem::getSortNo));
+        try {
+            // 逐小题分值可能变化，同步更新已有阅卷记录的满分、得分上限与总分
+            gradingService.syncCustomScores(paper.getId(), scoresByItems(items));
+        } catch (Exception e) {
+            log.warn("自定义答题卡更新后同步逐小题分值失败: {}", e.getMessage());
+        }
         Map<String, Object> layout = buildLayoutForItems(paper.getId(), items, cfg, minPages);
         layout.put("paperImages", paperImages);
         applyPreservedAnswers(layout, oldAnswers);
@@ -576,7 +582,30 @@ public class AnswerSheetService {
         }
     }
 
-    /** 校验并整理原卷试卷图片列表：图片需已上传，且覆盖所有大题区域引用的图片 */
+    /** 读取自定义答题卡保存的逐小题原卷区域切图（按隐藏试卷 paperId + 大题序号 + 大题内小题序号） */
+    public byte[] loadPaperItemRegion(Long paperId, int sectionNo, int sortNo) {
+        if (paperId == null || sectionNo < 1 || sortNo < 1) {
+            return null;
+        }
+        try {
+            Path p = customSheetDir().resolve(paperId + "-item-" + sectionNo + "-" + sortNo + ".jpg");
+            return Files.exists(p) ? Files.readAllBytes(p) : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** 收集配置中所有原卷区域引用的图片 token（含大题与逐小题区域） */
+    private static void collectRegionTokens(Object pr, Set<String> tokens) {
+        if (pr instanceof Map<?, ?> region) {
+            Object img = region.get("image");
+            if (img != null && !String.valueOf(img).isBlank()) {
+                tokens.add(String.valueOf(img).trim());
+            }
+        }
+    }
+
+    /** 校验并整理原卷试卷图片列表：图片需已上传，且覆盖所有大题/小题区域引用的图片 */
     private List<Map<String, Object>> normalizePaperImages(List<CustomSheetRequest.PaperImage> images,
                                                            List<Map<String, Object>> cfg) {
         Set<String> tokens = new LinkedHashSet<>();
@@ -591,11 +620,12 @@ public class AnswerSheetService {
             }
         }
         for (Map<String, Object> s : cfg) {
-            Object pr = s.get("paperRegion");
-            if (pr instanceof Map<?, ?> region) {
-                Object img = region.get("image");
-                if (img != null && !String.valueOf(img).isBlank()) {
-                    tokens.add(String.valueOf(img));
+            collectRegionTokens(s.get("paperRegion"), tokens);
+            if (s.get("subItems") instanceof List<?> subs) {
+                for (Object o : subs) {
+                    if (o instanceof Map<?, ?> sub) {
+                        collectRegionTokens(sub.get("paperRegion"), tokens);
+                    }
                 }
             }
         }
@@ -613,68 +643,108 @@ public class AnswerSheetService {
         return out;
     }
 
-    /** 按各大题框选区域从原卷图片切分并保存切图，同时把切图地址写入大题配置；清理失效旧切图 */
+    /**
+     * 按各大题及逐小题框选区域从原卷图片切分并保存切图，同时把切图地址写回配置；清理失效旧切图。
+     * 逐小题区域优先，未单独框选时沿用大题区域；同时保留大题级切图以兼容旧配置与旧接口。
+     */
     private void applyPaperCrops(Long paperId, List<Map<String, Object>> cfg) {
         if (paperId == null || cfg == null) return;
         Path dir = customSheetDir();
-        Set<Integer> keep = new HashSet<>();
+        Set<String> keep = new HashSet<>();
+        long stamp = System.currentTimeMillis();
         for (int i = 0; i < cfg.size(); i++) {
             Map<String, Object> sec = cfg.get(i);
             sec.remove("paperCrop");
-            Object pr = sec.get("paperRegion");
-            if (!(pr instanceof Map<?, ?> region)) continue;
-            String token = String.valueOf(region.get("image"));
             int sectionNo = i + 1;
-            try {
-                Path src = dir.resolve("src").resolve(token + ".jpg");
-                if (!Files.exists(src)) {
-                    throw new BizException("第 " + sectionNo + " 个大题引用的试卷图片不存在，请重新上传");
-                }
-                BufferedImage img = ImageIO.read(src.toFile());
-                if (img == null) {
-                    throw new BizException("试卷图片无法读取，请重新上传");
-                }
-                int iw = img.getWidth(), ih = img.getHeight();
-                double x = clamp01(asDouble(region.get("x")));
-                double y = clamp01(asDouble(region.get("y")));
-                double w = clamp01(asDouble(region.get("w")));
-                double h = clamp01(asDouble(region.get("h")));
-                int px = (int) Math.floor(x * iw);
-                int py = (int) Math.floor(y * ih);
-                int pw = (int) Math.ceil(w * iw);
-                int ph = (int) Math.ceil(h * ih);
-                px = Math.max(0, Math.min(iw - 1, px));
-                py = Math.max(0, Math.min(ih - 1, py));
-                pw = Math.max(1, Math.min(iw - px, pw));
-                ph = Math.max(1, Math.min(ih - py, ph));
-                BufferedImage crop = toRgb(img.getSubimage(px, py, pw, ph));
-                Files.createDirectories(dir);
-                writeJpeg(crop, dir.resolve(paperId + "-region-" + sectionNo + ".jpg"), 0.92f);
+            Map<String, Object> secRegion = sec.get("paperRegion") instanceof Map<?, ?>
+                    ? (Map<String, Object>) sec.get("paperRegion") : null;
+            if (secRegion != null) {
+                writeRegionCrop(dir, paperId, "region-" + sectionNo, secRegion, sectionNo, 0);
                 sec.put("paperCrop", "/api/answer-sheet/paper-region/" + paperId + "/" + sectionNo
-                        + "?v=" + System.currentTimeMillis());
-                keep.add(sectionNo);
-            } catch (BizException e) {
-                throw e;
-            } catch (Exception e) {
-                log.warn("保存原卷切图失败 paperId={} section={}: {}", paperId, sectionNo, e.getMessage());
-                throw new BizException("保存原卷切图失败：第 " + sectionNo + " 个大题，请重试");
+                        + "?v=" + stamp);
+                keep.add("region-" + sectionNo);
+            }
+            if (!(sec.get("subItems") instanceof List<?> subs)) continue;
+            for (int j = 0; j < subs.size(); j++) {
+                if (!(subs.get(j) instanceof Map<?, ?> subMap)) continue;
+                Map<String, Object> sub = (Map<String, Object>) subMap;
+                int sortNo = j + 1;
+                sub.remove("paperCrop");
+                Object pr = sub.get("paperRegion");
+                Map<String, Object> region = pr instanceof Map<?, ?> ? (Map<String, Object>) pr : secRegion;
+                if (region == null) continue;
+                String suffix = "item-" + sectionNo + "-" + sortNo;
+                writeRegionCrop(dir, paperId, suffix, region, sectionNo, sortNo);
+                sub.put("paperCrop", "/api/answer-sheet/paper-region/" + paperId + "/" + sectionNo
+                        + "/" + sortNo + "?v=" + stamp);
+                keep.add(suffix);
             }
         }
-        // 清理已删除/已移除切图的大题旧文件
+        // 清理已删除/已移除切图的大题与逐小题旧文件
         if (Files.isDirectory(dir)) {
             String prefix = paperId + "-region-";
+            String itemPrefix = paperId + "-item-";
             try (var stream = Files.list(dir)) {
                 stream.filter(Files::isRegularFile).forEach(p -> {
                     String name = p.getFileName().toString();
-                    if (!name.startsWith(prefix) || !name.endsWith(".jpg")) return;
-                    try {
-                        int no = Integer.parseInt(name.substring(prefix.length(), name.length() - 4));
-                        if (!keep.contains(no)) Files.deleteIfExists(p);
-                    } catch (Exception ignored) {
+                    if (!name.endsWith(".jpg")) return;
+                    String suffix;
+                    if (name.startsWith(prefix)) {
+                        suffix = "region-" + name.substring(prefix.length(), name.length() - 4);
+                    } else if (name.startsWith(itemPrefix)) {
+                        suffix = "item-" + name.substring(itemPrefix.length(), name.length() - 4);
+                    } else {
+                        return;
+                    }
+                    if (!keep.contains(suffix)) {
+                        try {
+                            Files.deleteIfExists(p);
+                        } catch (Exception ignored) {
+                        }
                     }
                 });
             } catch (Exception ignored) {
             }
+        }
+    }
+
+    /** 按归一化坐标从原卷图片切出一块区域并写成 JPEG */
+    @SuppressWarnings("unchecked")
+    private void writeRegionCrop(Path dir, Long paperId, String suffix, Map<String, Object> region,
+                                 int sectionNo, int sortNo) {
+        String token = String.valueOf(region.get("image"));
+        String label = sortNo > 0 ? ("第 " + sectionNo + " 大题第 " + sortNo + " 小题")
+                : ("第 " + sectionNo + " 大题");
+        try {
+            Path src = dir.resolve("src").resolve(token + ".jpg");
+            if (!Files.exists(src)) {
+                throw new BizException(label + "引用的试卷图片不存在，请重新上传");
+            }
+            BufferedImage img = ImageIO.read(src.toFile());
+            if (img == null) {
+                throw new BizException("试卷图片无法读取，请重新上传");
+            }
+            int iw = img.getWidth(), ih = img.getHeight();
+            double x = clamp01(asDouble(region.get("x")));
+            double y = clamp01(asDouble(region.get("y")));
+            double w = clamp01(asDouble(region.get("w")));
+            double h = clamp01(asDouble(region.get("h")));
+            int px = (int) Math.floor(x * iw);
+            int py = (int) Math.floor(y * ih);
+            int pw = (int) Math.ceil(w * iw);
+            int ph = (int) Math.ceil(h * ih);
+            px = Math.max(0, Math.min(iw - 1, px));
+            py = Math.max(0, Math.min(ih - 1, py));
+            pw = Math.max(1, Math.min(iw - px, pw));
+            ph = Math.max(1, Math.min(ih - py, ph));
+            BufferedImage crop = toRgb(img.getSubimage(px, py, pw, ph));
+            Files.createDirectories(dir);
+            writeJpeg(crop, dir.resolve(paperId + "-" + suffix + ".jpg"), 0.92f);
+        } catch (BizException e) {
+            throw e;
+        } catch (Exception e) {
+            log.warn("保存原卷切图失败 paperId={} {}: {}", paperId, suffix, e.getMessage());
+            throw new BizException("保存原卷切图失败：" + label + "，请重试");
         }
     }
 
@@ -702,9 +772,15 @@ public class AnswerSheetService {
         Object cfg = layout.get("config");
         if (cfg instanceof List<?> list) {
             for (Object o : list) {
-                if (o instanceof Map<?, ?> s && s.get("paperRegion") instanceof Map<?, ?> r
-                        && r.get("image") != null) {
-                    out.add(String.valueOf(r.get("image")));
+                if (o instanceof Map<?, ?> s) {
+                    collectRegionTokens(s.get("paperRegion"), out);
+                    if (s.get("subItems") instanceof List<?> subs) {
+                        for (Object so : subs) {
+                            if (so instanceof Map<?, ?> sub) {
+                                collectRegionTokens(sub.get("paperRegion"), out);
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -741,11 +817,13 @@ public class AnswerSheetService {
             Path dir = customSheetDir();
             if (Files.isDirectory(dir)) {
                 String prefix = paperId + "-region-";
+                String itemPrefix = paperId + "-item-";
                 try (var stream = Files.list(dir)) {
                     stream.filter(Files::isRegularFile)
                             .filter(p -> {
                                 String name = p.getFileName().toString();
-                                return name.startsWith(prefix) && name.endsWith(".jpg");
+                                return name.endsWith(".jpg")
+                                        && (name.startsWith(prefix) || name.startsWith(itemPrefix));
                             })
                             .forEach(p -> {
                                 try {
@@ -868,26 +946,38 @@ public class AnswerSheetService {
             m.put("score", score);
             m.put("customSize", customSize);
             m.put("size", size);
-            CustomSheetRequest.PaperRegion pr = s.getPaperRegion();
-            if (pr != null && pr.getImage() != null && !pr.getImage().isBlank()) {
-                String img = pr.getImage().trim();
-                if (!img.matches("[a-f0-9]{16,64}")) {
-                    throw new BizException("第 " + (i + 1) + " 个大题的原卷图片标识无效，请重新上传试卷图片");
-                }
-                double x = clamp01(pr.getX()), y = clamp01(pr.getY());
-                double w = clamp01(pr.getW()), h = clamp01(pr.getH());
-                if (x + w > 1) w = 1 - x;
-                if (y + h > 1) h = 1 - y;
-                if (w < 0.01 || h < 0.01) {
-                    throw new BizException("第 " + (i + 1) + " 个大题的原卷框选区域过小，请重新框选");
-                }
-                Map<String, Object> region = new LinkedHashMap<>();
-                region.put("image", img);
-                region.put("x", round5(x));
-                region.put("y", round5(y));
-                region.put("w", round5(w));
-                region.put("h", round5(h));
+            Map<String, Object> region = normalizePaperRegion(s.getPaperRegion(),
+                    "第 " + (i + 1) + " 个大题");
+            if (region != null) {
                 m.put("paperRegion", region);
+            }
+            // 逐小题配置：分值可逐题不同（无试卷同样支持），原卷区域可逐题框选，缺省沿用大题设置
+            if (s.getSubItems() != null && !s.getSubItems().isEmpty()) {
+                List<CustomSheetRequest.SubItem> rawSubs = s.getSubItems();
+                if (rawSubs.size() > count) {
+                    throw new BizException("第 " + (i + 1) + " 个大题的逐小题配置数量不能超过小题数量");
+                }
+                List<Map<String, Object>> subs = new ArrayList<>();
+                for (int j = 0; j < count; j++) {
+                    CustomSheetRequest.SubItem sub = j < rawSubs.size() ? rawSubs.get(j) : null;
+                    BigDecimal subScore = sub == null || sub.getScore() == null ? score : sub.getScore();
+                    if (subScore.compareTo(BigDecimal.ZERO) <= 0
+                            || subScore.compareTo(BigDecimal.valueOf(1000)) > 0) {
+                        throw new BizException("第 " + (i + 1) + " 大题第 " + (j + 1) + " 小题的分值需在 0~1000 之间");
+                    }
+                    subScore = subScore.stripTrailingZeros();
+                    if (subScore.scale() < 0) subScore = subScore.setScale(0);
+                    Map<String, Object> sm = new LinkedHashMap<>();
+                    sm.put("score", subScore);
+                    Map<String, Object> sr = normalizePaperRegion(
+                            sub == null ? null : sub.getPaperRegion(),
+                            "第 " + (i + 1) + " 大题第 " + (j + 1) + " 小题");
+                    if (sr != null) {
+                        sm.put("paperRegion", sr);
+                    }
+                    subs.add(sm);
+                }
+                m.put("subItems", subs);
             }
             out.add(m);
         }
@@ -895,6 +985,31 @@ public class AnswerSheetService {
             throw new BizException("请至少添加一个大题");
         }
         return out;
+    }
+
+    /** 校验并规范化一个原卷框选区域（归一化坐标 0~1），无有效图片时返回 null */
+    private static Map<String, Object> normalizePaperRegion(CustomSheetRequest.PaperRegion pr, String label) {
+        if (pr == null || pr.getImage() == null || pr.getImage().isBlank()) {
+            return null;
+        }
+        String img = pr.getImage().trim();
+        if (!img.matches("[a-f0-9]{16,64}")) {
+            throw new BizException(label + "的原卷图片标识无效，请重新上传试卷图片");
+        }
+        double x = clamp01(pr.getX()), y = clamp01(pr.getY());
+        double w = clamp01(pr.getW()), h = clamp01(pr.getH());
+        if (x + w > 1) w = 1 - x;
+        if (y + h > 1) h = 1 - y;
+        if (w < 0.01 || h < 0.01) {
+            throw new BizException(label + "的原卷框选区域过小，请重新框选");
+        }
+        Map<String, Object> region = new LinkedHashMap<>();
+        region.put("image", img);
+        region.put("x", round5(x));
+        region.put("y", round5(y));
+        region.put("w", round5(w));
+        region.put("h", round5(h));
+        return region;
     }
 
     private static String defaultSectionName(String qType) {
@@ -910,13 +1025,23 @@ public class AnswerSheetService {
         };
     }
 
+    /** 取第 idx（0 起）小题的分值：逐小题配置优先，否则沿用大题每题分 */
+    private static BigDecimal subItemScoreAt(Map<String, Object> sec, int idx) {
+        if (sec.get("subItems") instanceof List<?> subs && idx < subs.size()
+                && subs.get(idx) instanceof Map<?, ?> sub && sub.get("score") != null) {
+            return asScore(sub.get("score"));
+        }
+        return asScore(sec.get("score"));
+    }
+
     private void applyPaperTotals(Paper paper, List<Map<String, Object>> cfg) {
         BigDecimal total = BigDecimal.ZERO;
         int count = 0;
         for (Map<String, Object> s : cfg) {
             int c = asInt(s.get("count"), 0);
-            BigDecimal score = asScore(s.get("score"));
-            total = total.add(score.multiply(BigDecimal.valueOf(c)));
+            for (int j = 0; j < c; j++) {
+                total = total.add(subItemScoreAt(s, j));
+            }
             count += c;
         }
         paper.setTotalScore(total);
@@ -947,7 +1072,6 @@ public class AnswerSheetService {
             int count = asInt(s.get("count"), 0);
             String name = String.valueOf(s.get("sectionName"));
             String qType = String.valueOf(s.get("qType"));
-            BigDecimal score = asScore(s.get("score"));
             for (int i = 1; i <= count; i++) {
                 PaperItem it = reuse.get(sectionNo + "|" + i);
                 boolean isNew = it == null;
@@ -960,7 +1084,7 @@ public class AnswerSheetService {
                 it.setSectionName(name);
                 it.setQType(qType);
                 it.setSortNo(i);
-                it.setScore(score);
+                it.setScore(subItemScoreAt(s, i - 1));
                 if (isNew) {
                     itemMapper.insert(it);
                 } else {
@@ -1842,6 +1966,19 @@ public class AnswerSheetService {
         } catch (Exception e) {
             return null;
         }
+    }
+
+    /** 当前小题明细的分值表（paperItemId -> 分值），用于同步已有阅卷记录的满分 */
+    private static Map<Long, BigDecimal> scoresByItems(List<PaperItem> items) {
+        Map<Long, BigDecimal> out = new LinkedHashMap<>();
+        if (items != null) {
+            for (PaperItem it : items) {
+                if (it.getId() != null && it.getScore() != null) {
+                    out.put(it.getId(), it.getScore());
+                }
+            }
+        }
+        return out;
     }
 
     /**

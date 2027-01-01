@@ -528,14 +528,18 @@ public class PaperService {
                 .orderByAsc(PaperItem::getSectionNo)
                 .orderByAsc(PaperItem::getSortNo));
         List<Map<String, Object>> rows = new ArrayList<>();
-        Map<Integer, String> sectionCrops = customSectionCrops(paper);
+        Map<String, String> customCrops = customPaperCrops(paper);
         for (PaperItem it : items) {
             Question q = questionMapper.selectById(it.getQuestionId());
             Map<String, Object> m = new LinkedHashMap<>();
             m.put("item", it);
             m.put("question", q);
-            // 自定义答题卡：把所属大题保存的原卷切图地址附到明细行，供阅卷原图弹窗分析展示原题
-            String crop = sectionCrops.get(it.getSectionNo() == null ? 0 : it.getSectionNo());
+            // 自定义答题卡：逐小题原卷切图优先，未单独框选时沿用所属大题切图，供阅卷原图弹窗展示原题
+            String sec = String.valueOf(it.getSectionNo() == null ? 0 : it.getSectionNo());
+            String crop = customCrops.get(sec + "|" + it.getSortNo());
+            if (crop == null) {
+                crop = customCrops.get(sec + "|*");
+            }
             if (crop != null) {
                 m.put("paperCrop", crop);
             }
@@ -570,9 +574,12 @@ public class PaperService {
         return out;
     }
 
-    /** 自定义答题卡：读取各大题保存的原卷切图地址（sectionNo -> paperCrop） */
-    private Map<Integer, String> customSectionCrops(Paper paper) {
-        Map<Integer, String> out = new HashMap<>();
+    /**
+     * 自定义答题卡：读取保存的原卷切图地址。
+     * 返回两类键：{sectionNo}|{sortNo} 为逐小题切图，{sectionNo}|* 为大题级切图（兼容旧配置与缺省小题）。
+     */
+    private Map<String, String> customPaperCrops(Paper paper) {
+        Map<String, String> out = new HashMap<>();
         if (paper == null || !"CUSTOM_SHEET".equals(paper.getPaperType())
                 || paper.getConfigJson() == null || paper.getConfigJson().isBlank()) {
             return out;
@@ -581,9 +588,22 @@ public class PaperService {
             List<Map<String, Object>> cfg = json.readValue(paper.getConfigJson(),
                     new TypeReference<List<Map<String, Object>>>() {});
             for (int i = 0; i < cfg.size(); i++) {
-                Object crop = cfg.get(i) == null ? null : cfg.get(i).get("paperCrop");
-                if (crop != null && !String.valueOf(crop).isBlank()) {
-                    out.put(i + 1, String.valueOf(crop));
+                Map<String, Object> sec = cfg.get(i);
+                if (sec == null) continue;
+                String secKey = (i + 1) + "|*";
+                Object secCrop = sec.get("paperCrop");
+                if (secCrop != null && !String.valueOf(secCrop).isBlank()) {
+                    out.put(secKey, String.valueOf(secCrop));
+                }
+                if (sec.get("subItems") instanceof List<?> subs) {
+                    for (int j = 0; j < subs.size(); j++) {
+                        if (subs.get(j) instanceof Map<?, ?> sub) {
+                            Object crop = sub.get("paperCrop");
+                            if (crop != null && !String.valueOf(crop).isBlank()) {
+                                out.put((i + 1) + "|" + (j + 1), String.valueOf(crop));
+                            }
+                        }
+                    }
                 }
             }
         } catch (Exception ignored) {
