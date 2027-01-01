@@ -133,7 +133,7 @@
       </div>
       <div v-if="crops.length" class="m-crops">
         <div v-for="c in crops" :key="c.label" class="m-crop">
-          <el-image :src="c.url" class="m-crop-img" fit="cover"
+          <el-image :src="c.url" class="m-crop-img" fit="cover" loading="lazy"
                     :preview-src-list="[c.url]" preview-teleported />
           <span>{{ c.label }}</span>
         </div>
@@ -151,7 +151,7 @@
           <span class="m-q-ans">
             答 <b>{{ d.studentAnswer || '—' }}</b> / 标准 <b>{{ d.standardAnswer || '—' }}</b>
           </span>
-          <el-image v-if="d.cellCrop" :src="d.cellCrop" class="m-q-img" fit="cover"
+          <el-image v-if="d.cellCrop" :src="d.cellCrop" class="m-q-img" fit="cover" loading="lazy"
                     :preview-src-list="[d.cellCrop]" preview-teleported />
           <span class="m-q-score">{{ d.verdict === 'MANUAL' ? '待人工' : `${d.gotScore}/${d.score}` }}</span>
         </div>
@@ -304,9 +304,8 @@ async function loadSheetPages(pid) {
   sheetPageCount.value = 1
   if (!pid) return
   try {
-    const d = await http.get('/answer-sheet/list', { params: { paperId: pid, size: 1 } })
-    const rec = d?.records?.[0]
-    sheetPageCount.value = Math.max(1, Number(rec?.pageCount || 1))
+    const n = await http.get('/answer-sheet/page-count', { params: { paperId: pid } })
+    sheetPageCount.value = Math.max(1, Number(n || 1))
   } catch (e) { /* 读取失败按单页处理，后端仍会兜底拒绝单页合并 */ }
 }
 watch(curPaperId, pid => {
@@ -603,12 +602,12 @@ async function pollNewRecords() {
 onMounted(async () => {
   checkConn().then(ok => { connOk.value = ok })
   // 与「答题卡」页及桌面阅卷页一致：下拉只列已生成答题卡的试卷
-  const [all, sheets] = await Promise.all([
+  const [all, sheetPaperIds] = await Promise.all([
     http.get('/paper/list').catch(() => []),
-    http.get('/answer-sheet/list?size=1000').catch(() => ({ records: [] })),
+    http.get('/answer-sheet/paper-ids').catch(() => []),
   ])
-  const sheetPaperIds = new Set((sheets?.records || []).map(s => String(s.paperId)))
-  papers.value = (all || []).filter(p => sheetPaperIds.has(String(p.id)))
+  const sheetIds = new Set((sheetPaperIds || []).map(String))
+  papers.value = (all || []).filter(p => sheetIds.has(String(p.id)))
   if (papers.value.length && !papers.value.some(p => Number(p.id) === Number(curPaperId.value))) {
     selPaperId.value = papers.value[0].id
   }
@@ -616,7 +615,7 @@ onMounted(async () => {
   // 刷新/重进页面也要看到仍在队列里的答题卡
   await refreshTasks().catch(() => [])
   if (tasks.value.some(t => t.status === 'PENDING' || t.status === 'PROCESSING')) startTaskPolling()
-  pollTimer = setInterval(() => { if (!document.hidden) pollNewRecords() }, 3000)   // 实时刷新已提交记录（增量拉取，页面不可见时暂停）
+  pollTimer = setInterval(() => { if (!document.hidden) pollNewRecords() }, 5000)   // 增量刷新已提交记录（页面不可见时暂停，移动端放宽到 5s 降低耗电）
 })
 
 onBeforeUnmount(() => {

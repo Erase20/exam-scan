@@ -125,12 +125,12 @@ async function load() {
 
 onMounted(async () => {
   // 考试场次只列已生成答题卡的试卷，与手机阅卷/桌面阅卷口径一致
-  const [all, sheets] = await Promise.all([
+  const [all, sheetPaperIds] = await Promise.all([
     http.get('/paper/list').catch(() => []),
-    http.get('/answer-sheet/list?size=1000').catch(() => ({ records: [] })),
+    http.get('/answer-sheet/paper-ids').catch(() => []),
   ])
-  const sheetPaperIds = new Set((sheets?.records || []).map(s => String(s.paperId)))
-  papers.value = (all || []).filter(p => sheetPaperIds.has(String(p.id)))
+  const sheetIds = new Set((sheetPaperIds || []).map(String))
+  papers.value = (all || []).filter(p => sheetIds.has(String(p.id)))
   if (paperId.value && !papers.value.some(p => Number(p.id) === Number(paperId.value))) {
     paperId.value = null
   }

@@ -1497,6 +1497,17 @@ public class AnswerSheetService {
         return m;
     }
 
+    /** 已生成答题卡的试卷 ID 列表（轻量查询，供移动端筛选试卷下拉） */
+    public List<Long> paperIds() {
+        return sheetMapper.selectDistinctPaperIds();
+    }
+
+    /** 某试卷最新答题卡页数（轻量查询，供移动端扫描合并判断） */
+    public int pageCountOfPaper(Long paperId) {
+        Integer c = paperId == null ? null : sheetMapper.selectLatestPageCount(paperId);
+        return c == null ? 1 : Math.max(1, c);
+    }
+
     public Page<AnswerSheet> list(int page, int size, String title, Long paperId,
                                   String startTime, String endTime) {
         LambdaQueryWrapper<AnswerSheet> w = new LambdaQueryWrapper<>();

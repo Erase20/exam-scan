@@ -195,7 +195,7 @@ function stopStream() {
   stream = null
 }
 function stopDetect() {
-  if (detectTimer) clearInterval(detectTimer)
+  if (detectTimer) clearTimeout(detectTimer)
   detectTimer = null
   detecting = false
 }
@@ -276,10 +276,15 @@ async function openCamera() {
 }
 
 /** 实时取景时周期检测四角定位点，线框上打点显示锁定状态 */
+function scheduleDetect(delay) {
+  if (detectTimer) clearTimeout(detectTimer)
+  if (stage.value !== 'camera' || cropInFlight) { detectTimer = null; return }
+  detectTimer = setTimeout(() => { doDetect() }, delay)
+}
+
 function startDetect() {
   stopDetect()
-  detectTimer = setInterval(doDetect, 500)
-  doDetect()
+  scheduleDetect(0)
 }
 
 /** 四点相对上一帧是否稳定（归一化位移 < 1.5%，容忍手轻微抖动） */
@@ -294,28 +299,34 @@ function ptsStable(pts, prev) {
 async function doDetect() {
   if (detecting || cropInFlight || stage.value !== 'camera') return
   const v = videoEl.value
-  if (!v || !v.videoWidth) return
+  if (!v || !v.videoWidth || document.hidden) { scheduleDetect(600); return }
   updateCamFrame()
   detecting = true
+  let ok = false
+  let found = false
   try {
-    // 预览帧提高分辨率与质量：黑方块像素更多、边缘更实，实时跟踪更稳。
-    const scale = Math.min(1, 1200 / Math.max(v.videoWidth, v.videoHeight))
+    // 900px 仍在后端严格参数实测可稳定锁定的 700/1200/3072px 区间内，
+    // 相比 1200px 少约 44% 像素，移动端实时检测编码与上传开销明显下降。
+    const scale = Math.min(1, 900 / Math.max(v.videoWidth, v.videoHeight))
     const c = document.createElement('canvas')
     c.width = Math.max(1, Math.round(v.videoWidth * scale))
     c.height = Math.max(1, Math.round(v.videoHeight * scale))
     c.getContext('2d').drawImage(v, 0, 0, c.width, c.height)
-    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85))
+    const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.78))
     if (!blob) return
     lastFrameBlob = blob
     const fd = new FormData()
     fd.append('file', blob, 'frame.jpg')
     const resp = await fetch('/api/camera/detect', { method: 'POST', body: fd })
+    if (!resp.ok) throw new Error('detect failed')
     const j = await resp.json()
+    ok = true
     const edge = !!j?.data?.edge
     edgeWarn.value = edge
     const pts = j?.data?.found && !edge ? j.data.points : null
     markers.value = pts
     if (pts && pts.length === 4) {
+      found = true
       // 绿点/连线映射到 video 实际显示区域（object-fit: contain 含留白偏移）
       const cw = v.clientWidth || v.videoWidth
       const ch = v.clientHeight || v.videoHeight
@@ -350,6 +361,10 @@ async function doDetect() {
     lastFrameBlob = null
   } finally {
     detecting = false
+    // 自适应节奏：已锁定点位时稍慢、搜索时较慢、失败时退避，页面不可见时不空转
+    if (stage.value === 'camera' && !cropInFlight) {
+      scheduleDetect(!ok || document.hidden ? 1200 : (found ? 800 : 600))
+    }
   }
 }
 
@@ -426,11 +441,15 @@ async function onFilePicked(e) {
   // 先在前端转正再上传，避免四角定位因方向错误而倾斜
   try {
     const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' })
+    // 后端自动裁切会统一输出 A4 标准页，原图无需保留 4000px+ 全分辨率：
+    // 转正时顺带限制长边 2400px、质量 0.85，避免手机端大图二次编码卡顿与上传慢
+    const scale = Math.min(1, 2400 / Math.max(bmp.width, bmp.height))
     const c = document.createElement('canvas')
-    c.width = bmp.width
-    c.height = bmp.height
-    c.getContext('2d').drawImage(bmp, 0, 0)
-    const blob = await new Promise(res => c.toBlob(res, 'image/jpeg', 0.9))
+    c.width = Math.max(1, Math.round(bmp.width * scale))
+    c.height = Math.max(1, Math.round(bmp.height * scale))
+    c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height)
+    bmp.close?.()
+    const blob = await new Promise(res => c.toBlob(res, 'image/jpeg', 0.85))
     usePhoto(blob ? new File([blob], file.name || `photo-${Date.now()}.jpg`, { type: 'image/jpeg' }) : file)
   } catch (err) {
     usePhoto(file) // createImageBitmap 不支持时退回原图

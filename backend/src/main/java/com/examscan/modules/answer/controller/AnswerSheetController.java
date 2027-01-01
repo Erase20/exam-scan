@@ -91,6 +91,18 @@ public class AnswerSheetController {
         return R.ok(service.regenerate(id));
     }
 
+    /** 已生成答题卡的试卷 ID（移动端轻量查询，不返回 layoutJson） */
+    @GetMapping("/paper-ids")
+    public R<List<Long>> paperIds() {
+        return R.ok(service.paperIds());
+    }
+
+    /** 某试卷最新答题卡页数（移动端轻量查询，不返回 layoutJson） */
+    @GetMapping("/page-count")
+    public R<Integer> pageCount(@RequestParam Long paperId) {
+        return R.ok(service.pageCountOfPaper(paperId));
+    }
+
     @GetMapping("/list")
     public R<Page<AnswerSheet>> list(@RequestParam(defaultValue = "1") int page,
                                      @RequestParam(defaultValue = "10") int size,

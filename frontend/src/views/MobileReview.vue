@@ -80,7 +80,8 @@
                    :value="d.gotScore" @input="onScoreInput(d, $event)" />
           </div>
           <div v-if="d.cellCrop" class="rv-q-img-wrap">
-            <img :src="d.cellCrop" class="rv-q-img" @click="showImg = d.cellCrop" />
+            <img :data-src="d.cellCrop" v-lazy-crop class="rv-q-img" loading="lazy" decoding="async"
+                 @click="showImg = d.cellCrop" />
           </div>
         </div>
       </div>
@@ -122,9 +123,36 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute } from 'vue-router'
 import http, { Q_TYPE_LABELS } from '../api'
+
+/** 逐题切图懒加载：只给进入视口附近（含 300px 预取）的 img 赋 src，
+ *  避免一次进入学生就把整份试卷几十张切图全部拉下来（原生 loading=lazy 在部分手机浏览器仍会提前批量请求） */
+const LAZY_MARGIN = 300
+function loadVisibleCrops() {
+  for (const el of document.querySelectorAll('.rv-q-img[data-src]')) {
+    const r = el.getBoundingClientRect()
+    if (r.top < window.innerHeight + LAZY_MARGIN && r.bottom > -LAZY_MARGIN) {
+      const src = el.getAttribute('data-src')
+      if (src) {
+        el.src = src
+        el.removeAttribute('data-src')
+      }
+    }
+  }
+}
+const vLazyCrop = {
+  mounted: bindCrop,
+  updated: bindCrop,
+}
+function bindCrop(el) {
+  const src = el.getAttribute('data-src')
+  if (!src || el.dataset.lazyBound === src) return
+  el.dataset.lazyBound = src
+  el.removeAttribute('src') // 切换学生时避免短暂显示上一位学生的切图
+  loadVisibleCrops()
+}
 
 const route = useRoute()
 const papers = ref([])
@@ -291,8 +319,14 @@ async function save(andNext) {
 }
 
 onMounted(async () => {
+  window.addEventListener('scroll', loadVisibleCrops, { passive: true })
+  window.addEventListener('resize', loadVisibleCrops)
   await loadPapers()
   await loadRows()
+})
+onBeforeUnmount(() => {
+  window.removeEventListener('scroll', loadVisibleCrops)
+  window.removeEventListener('resize', loadVisibleCrops)
 })
 </script>
 
